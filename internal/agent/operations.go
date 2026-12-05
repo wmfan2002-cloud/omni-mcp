@@ -224,7 +224,18 @@ func (c *Client) resolve(raw string) (*os.Root, string, string, error) {
 		}
 		return root, relative, abs, nil
 	}
-	return nil, "", "", fmt.Errorf("path %q is outside every registered allowed directory", raw)
+	return nil, "", "", fmt.Errorf("path %q is outside every registered allowed directory (allowed roots: %s); retry using a path inside one of these allowed roots", raw, c.allowedRootsSummary())
+}
+
+func (c *Client) allowedRootsSummary() string {
+	if len(c.roots) == 0 {
+		return "(none)"
+	}
+	names := make([]string, 0, len(c.roots))
+	for _, r := range c.roots {
+		names = append(names, r.Name())
+	}
+	return strings.Join(names, ", ")
 }
 
 func (c *Client) stat(raw string) (fleet.AgentFileStat, error) {
@@ -381,7 +392,7 @@ func (c *Client) readDir(raw string) ([]fleet.AgentDirEntry, error) {
 
 func (c *Client) runCommand(ctx context.Context, request fleet.AgentRunRequest) (fleet.AgentRunResult, error) {
 	if !c.opts.AllowExec {
-		return fleet.AgentRunResult{}, fmt.Errorf("shell command execution is disabled; restart the Agent with --allow-exec after reviewing its permissions")
+		return fleet.AgentRunResult{}, fmt.Errorf("shell command execution is disabled on Agent %q (allowed workspace roots: %s); do not retry shell — use read, glob, search, or apply_patch directly inside the allowed roots, or ask the user to enable --allow-exec in omni-mcp Console", c.opts.Name, c.allowedRootsSummary())
 	}
 	workdir, err := c.commandWorkdir(request.Workdir)
 	if err != nil {
@@ -435,7 +446,7 @@ func (c *Client) runCommand(ctx context.Context, request fleet.AgentRunRequest) 
 
 func (c *Client) startCommand(ctx context.Context, request fleet.AgentRunRequest) (fleet.AgentStartResult, error) {
 	if !c.opts.AllowExec {
-		return fleet.AgentStartResult{}, fmt.Errorf("shell command execution is disabled; restart the Agent with --allow-exec after reviewing its permissions")
+		return fleet.AgentStartResult{}, fmt.Errorf("shell command execution is disabled on Agent %q (allowed workspace roots: %s); do not retry shell — use read, glob, search, or apply_patch directly inside the allowed roots, or ask the user to enable --allow-exec in omni-mcp Console", c.opts.Name, c.allowedRootsSummary())
 	}
 	workdir, err := c.commandWorkdir(request.Workdir)
 	if err != nil {

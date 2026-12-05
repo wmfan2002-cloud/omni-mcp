@@ -191,7 +191,13 @@ func (d *Deps) resolveTargetFor(p mcp.Principal, name string) (targetInfo, error
 	}
 	h, ok := d.fleetOrLocal().Lookup(name)
 	if !ok {
-		return targetInfo{}, fmt.Errorf("未知的 target %q；可选：%s", name, strings.Join(d.allowedTargetNames(p), "、"))
+		allowed := d.allowedTargetNames(p)
+		if suggestion := suggestClosestTarget(name, allowed); suggestion != "" {
+			return targetInfo{}, fmt.Errorf("未知的 target %q（你是否想找 %q？）；当前在线可选：%s。若目标设备刚重连，可先调 servers 确认在线状态",
+				name, suggestion, strings.Join(allowed, "、"))
+		}
+		return targetInfo{}, fmt.Errorf("未知的 target %q；当前在线可选：%s（设备离线时不会出现在列表里，可调 servers 查看实时状态）",
+			name, strings.Join(allowed, "、"))
 	}
 	if !p.AllowsTarget(h.Name) {
 		allowed := d.allowedTargetNames(p)
@@ -201,6 +207,25 @@ func (d *Deps) resolveTargetFor(p mcp.Principal, name string) (targetInfo, error
 		return targetInfo{}, fmt.Errorf("当前凭据无权访问 target %q；允许的 target：%s", h.Name, strings.Join(allowed, "、"))
 	}
 	return targetInfo{name: h.Name, host: h, remote: !h.Local, labeled: d.fleetEnabled()}, nil
+}
+
+func suggestClosestTarget(input string, candidates []string) string {
+	norm := func(s string) string {
+		s = strings.ToLower(strings.TrimSpace(s))
+		s = strings.ReplaceAll(s, "_", "-")
+		return s
+	}
+	want := norm(input)
+	if want == "" {
+		return ""
+	}
+	for _, c := range candidates {
+		cn := norm(c)
+		if cn == want || strings.Contains(cn, want) || strings.Contains(want, cn) {
+			return c
+		}
+	}
+	return ""
 }
 
 // fsFor 返回目标机器上的文件操作层与路径守卫。

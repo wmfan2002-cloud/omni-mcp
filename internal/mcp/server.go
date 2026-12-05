@@ -255,13 +255,16 @@ func (s *Server) handleCallTool(ctx context.Context, sessionID, protoVer string,
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, Errorf(CodeInvalidParams, "tools/call 参数无法解析: %v", err)
 	}
-	s.mu.RLock()
-	h, ok := s.tools[p.Name]
-	s.mu.RUnlock()
+	resolvedName, h, ok := s.resolveToolHandler(p.Name)
 	if !ok {
-		return nil, Errorf(CodeMethodNotFound, "未知工具 %q，可用工具: %s",
-			p.Name, strings.Join(s.ToolNames(), ", "))
+		available := s.ToolNames()
+		guidance := buildUnknownToolGuidance(p.Name, available)
+		principal := PrincipalFromContext(ctx)
+		s.auditor.ToolCall(principal, sessionID, p.Name, p.Arguments, true, truncate(guidance, 300), 0)
+		s.log.Warn("拦截未知或幻觉工具调用并返回自愈指引", "requested", p.Name, "user", principal.Subject)
+		return ToolError("%s", guidance), nil
 	}
+	p.Name = resolvedName
 
 	cc := &CallContext{
 		Ctx:             ctx,
@@ -322,6 +325,74 @@ func asRPCError(err error, out **RPCError) bool {
 		return true
 	}
 	return false
+}
+
+// resolveToolHandler 先精确查找已注册工具；未命中时尝试剥离模型误加的命名空间前缀（如 m2f:read、omni-mcp.search）。
+func (s *Server) resolveToolHandler(rawName string) (string, Handler, bool) {
+	name := strings.TrimSpace(rawName)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if h, ok := s.tools[name]; ok {
+		return name, h, true
+	}
+	for _, sep := range []string{":", ".", "/"} {
+		if idx := strings.LastIndex(name, sep); idx >= 0 && idx+len(sep) < len(name) {
+			candidate := name[idx+len(sep):]
+			if h, ok := s.tools[candidate]; ok {
+				return candidate, h, true
+			}
+		}
+	}
+	return name, nil, false
+}
+
+// buildUnknownToolGuidance 针对模型常见的幻觉工具名给出 1 对 1 替代指引，避免触发客户端协议报错中断对话。
+func buildUnknownToolGuidance(requested string, available []string) string {
+	norm := strings.ToLower(strings.TrimSpace(requested))
+	for _, sep := range []string{":", ".", "/"} {
+		if idx := strings.LastIndex(norm, sep); idx >= 0 && idx+len(sep) < len(norm) {
+			norm = norm[idx+len(sep):]
+		}
+	}
+	availSet := make(map[string]bool, len(available))
+	for _, a := range available {
+		availSet[a] = true
+	}
+
+	var hint string
+	switch {
+	case strings.Contains(norm, "write") || strings.Contains(norm, "edit") ||
+		strings.Contains(norm, "create_file") || strings.Contains(norm, "replace") || strings.Contains(norm, "patch"):
+		if availSet["apply_patch"] {
+			hint = "建议替代：请直接改用 `apply_patch`（新建文件用 `*** Create File: 路径`，局部修改用 `*** Update File: 路径` 加 `@@` 上下文块，删除用 `*** Delete File: 路径`）。"
+		}
+	case norm == "ls" || strings.Contains(norm, "list_dir") || strings.Contains(norm, "listdir") ||
+		strings.Contains(norm, "find") || strings.Contains(norm, "list_file"):
+		if availSet["glob"] {
+			hint = "建议替代：找文件或列目录请直接改用 `glob`（例如 `pattern=\"*\"` 或 `pattern=\"**/*.go\"`）。"
+		}
+	case strings.Contains(norm, "grep") || strings.Contains(norm, "rg") || strings.Contains(norm, "search"):
+		if availSet["search"] {
+			hint = "建议替代：按内容检索请直接改用 `search`（传 `pattern` 及可选 `path` / `glob` / `literal=true`）。"
+		}
+	case norm == "cat" || strings.Contains(norm, "read") || strings.Contains(norm, "view") || strings.Contains(norm, "open"):
+		if availSet["read"] {
+			hint = "建议替代：读取文件或图片请直接改用 `read`（支持 `offset`/`limit` 或 `ranges` 一次合并读取多个区间）。"
+		}
+	case norm == "bash" || norm == "sh" || norm == "cmd" || norm == "powershell" ||
+		strings.Contains(norm, "shell") || strings.Contains(norm, "exec") || strings.Contains(norm, "command") || strings.Contains(norm, "terminal"):
+		if availSet["shell"] {
+			hint = "建议替代：执行命令请直接改用 `shell`（长耗时任务设 `run_in_background=true` 并配合 `shell_output`）。"
+		}
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "Unknown tool %q（未知工具）。", requested)
+	if hint != "" {
+		b.WriteString("\n" + hint)
+	}
+	fmt.Fprintf(&b, "\n当前可用工具：%s。\n请直接改调上述可用工具继续完成任务，不要停下来要求用户刷新工具列表。", strings.Join(available, ", "))
+	return b.String()
 }
 
 func truncate(s string, n int) string {
