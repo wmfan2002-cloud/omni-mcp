@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -25,7 +26,11 @@ type readArgs struct {
 	Path   string `json:"path"`
 	Offset int    `json:"offset"`
 	Limit  int    `json:"limit"`
-	Raw    bool   `json:"raw"`
+	// Ranges 支持一次读取同一文件的多个行号区间（如 ["10-35", "120-160"]），自动排序合并重叠段，省去多轮往返。
+	Ranges []string `json:"ranges"`
+	// HeadBytes 允许在超大文本文件超过 max_read_bytes 时仅拉取前 N 字节预览（兼容未开启 shell 的 Agent）。
+	HeadBytes int  `json:"head_bytes"`
+	Raw       bool `json:"raw"`
 	// ImageURL 仅在服务端启用 tools.fs.image_url 时出现在 schema 里。
 	ImageURL bool `json:"image_url"`
 }
@@ -41,10 +46,12 @@ func (t *readTool) DefinitionFor(p mcp.Principal) mcp.ToolDef {
 		remoteDoc = "\n- 远端图片同样直接返回图像；读不到时先用 shell 确认路径和权限。"
 	}
 	props := map[string]any{
-		"path":   strProp("文件路径，绝对或相对（相对于默认工作目录）"),
-		"offset": intProp("起始行号，从 1 开始", 1, 0),
-		"limit":  intProp("最多读取多少行", 1, 0),
-		"raw":    boolProp("不输出行号"),
+		"path":       strProp("文件路径，绝对或相对（相对于默认工作目录）"),
+		"offset":     intProp("起始行号，从 1 开始", 1, 0),
+		"limit":      intProp("最多读取多少行", 1, 0),
+		"ranges":     arrProp("一次读取多个不连续行区间（如 [\"10-35\", \"120-160\"]），重叠区间自动合并，省去多次调用", map[string]any{"type": "string"}),
+		"head_bytes": intProp("仅读取文件开头前 N 字节（适合预览超大日志或数据文件）", 1, fs.MaxReadBytes),
+		"raw":        boolProp("不输出行号"),
 	}
 	urlDoc := ""
 	if t.d.Media != nil {
@@ -60,8 +67,8 @@ func (t *readTool) DefinitionFor(p mcp.Principal) mcp.ToolDef {
 		Title: "读取文件",
 		Description: fmt.Sprintf(`读取文件内容，默认带行号输出（形如 "  12\t代码"），便于随后用 apply_patch 精确改动。
 
-- 默认从第 1 行起最多 %d 行；大文件请用 offset/limit 分段读。
-- 单行超过 %d 字符会被截断。
+	- 默认从第 1 行起最多 %d 行；需要查看同一文件多处代码时优先传 ranges（如 ["10-35", "120-160"]）一次读齐，大文件可用 offset/limit 或 head_bytes 分段预览。
+	- 单行超过 %d 字符会被截断。
 - raw=true 时不加行号，适合需要原样内容的场景。
 - 图片（png/jpg/gif/webp/bmp）会以图像形式返回；长边超过 %d 像素或处理后超过 %s 时自动缩小并转成 JPEG。%s%s
 - 服务端启用视觉描述时，图片后还会附一段文字说明。
@@ -85,6 +92,10 @@ func (t *readTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.CallTool
 	if a.ImageURL && t.d.Media == nil {
 		return mcp.ToolError("服务端未启用临时图片链接（tools.fs.image_url.enabled），不支持 image_url=true；" +
 			"去掉该参数即可按原生图像块读取图片"), nil
+	}
+	parsedRanges, err := parseLineRanges(a.Ranges)
+	if err != nil {
+		return mcp.ToolError("%s", err.Error()), nil
 	}
 	target, err := t.d.resolveTargetFor(cc.Principal, a.Target)
 	if err != nil {
@@ -121,12 +132,30 @@ func (t *readTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.CallTool
 			return mcp.ToolError("%s图片 %s 有 %s，超过原始大小上限 %s；请先用 shell 里的图像工具缩小后再读",
 				label(target), abs, humanBytes(st.Size), humanBytes(int64(fs.MaxImageSourceBytes))), nil
 		}
-	} else if st.Size > int64(fs.MaxReadBytes) {
-		return mcp.ToolError("%s文件 %s 有 %s，超过单次读取上限 %s；请用 offset/limit 分段读，"+
-			"或用 shell 里的 sed -n / rg 定位后再读",
-			label(target), abs, humanBytes(st.Size), humanBytes(int64(fs.MaxReadBytes))), nil
+	} else if st.Size > int64(fs.MaxReadBytes) && a.HeadBytes <= 0 {
+		previewBytes := fs.MaxReadBytes
+		if previewBytes > 256<<10 {
+			previewBytes = 256 << 10
+		}
+		return mcp.ToolError("%s文件 %s 有 %s，超过单次读取上限 %s；可传 head_bytes=%d 安全预览文件前段，"+
+			"或先用 search 定位关键词行号（开启命令执行时也可用 shell 的 sed -n / tail 按需查看）",
+			label(target), abs, humanBytes(st.Size), humanBytes(int64(fs.MaxReadBytes)), previewBytes), nil
 	}
-	data, err := fsys.ReadFile(cc.Ctx, abs)
+	var data []byte
+	partialBytes := 0
+	if !isImg && a.HeadBytes > 0 {
+		hb := a.HeadBytes
+		if hb > fs.MaxReadBytes {
+			hb = fs.MaxReadBytes
+		}
+		data, err = fsys.ReadHead(cc.Ctx, abs, hb)
+		if err == nil && int64(len(data)) < st.Size {
+			data = trimIncompleteUTF8Tail(data)
+			partialBytes = len(data)
+		}
+	} else {
+		data, err = fsys.ReadFile(cc.Ctx, abs)
+	}
 	if err != nil {
 		if isConnectError(err) {
 			return mcp.ToolError("%s", targetError(target.name, err)), nil
@@ -140,6 +169,25 @@ func (t *readTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.CallTool
 	if isBinary(data) {
 		return mcp.ToolError("%s%s 看起来是二进制文件（%s）。如需查看请用 shell：file %s / xxd %s | head",
 			label(target), abs, humanBytes(st.Size), abs, abs), nil
+	}
+
+	if len(parsedRanges) > 0 {
+		text, meta := formatLineRanges(string(data), parsedRanges, fs.MaxLineChars, a.Raw)
+		meta["path"] = abs
+		meta["size_bytes"] = st.Size
+		if partialBytes > 0 {
+			meta["partial_head_bytes"] = partialBytes
+		}
+		if target.labeled {
+			meta["target"] = target.name
+		}
+		var header strings.Builder
+		fmt.Fprintf(&header, "%s%s（%s，共 %d 行，已合并读取 %d 个区间）",
+			label(target), abs, humanBytes(st.Size), meta["total_lines"], meta["range_count"])
+		if partialBytes > 0 {
+			fmt.Fprintf(&header, "\n⚠️ 当前仅加载文件前 %s 预览范围", humanBytes(int64(partialBytes)))
+		}
+		return mcp.Text(header.String() + "\n\n" + text).WithStructured(meta), nil
 	}
 
 	offset := a.Offset
@@ -160,6 +208,11 @@ func (t *readTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.CallTool
 
 	var header strings.Builder
 	fmt.Fprintf(&header, "%s%s（%s，共 %d 行）", label(target), abs, humanBytes(st.Size), meta["total_lines"])
+	if partialBytes > 0 {
+		meta["partial_head_bytes"] = partialBytes
+		fmt.Fprintf(&header, "\n⚠️ 当前仅加载文件前 %s（共 %s），深层内容请优先用 search 定位",
+			humanBytes(int64(partialBytes)), humanBytes(st.Size))
+	}
 	if meta["truncated_lines"] == true {
 		fmt.Fprintf(&header, "\n显示第 %v-%v 行；还有内容未显示，可继续用 offset=%v 读取",
 			meta["start_line"], meta["end_line"], meta["next_offset"])
@@ -191,7 +244,8 @@ func formatLines(content string, offset, limit, maxLineChars int, raw bool) (str
 	var sb strings.Builder
 	for i, ln := range selected {
 		if maxLineChars > 0 && len(ln) > maxLineChars {
-			ln = truncate(ln, maxLineChars) + fmt.Sprintf("[本行共 %d 字符，已截断]", len(ln))
+			origLen := len(ln)
+			ln = truncate(ln, maxLineChars) + fmt.Sprintf("[本行共 %d 字符，已截断]", origLen)
 		}
 		if raw {
 			sb.WriteString(ln)
@@ -211,6 +265,125 @@ func formatLines(content string, offset, limit, maxLineChars int, raw bool) (str
 		return "(空文件)", meta
 	}
 	return strings.TrimRight(sb.String(), "\n"), meta
+}
+
+type lineRange struct {
+	Start int
+	End   int
+}
+
+// parseLineRanges 解析并合并形如 ["10-35", "28-50", "120"] 的 1-based 行号区间。
+func parseLineRanges(specs []string) ([]lineRange, error) {
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	if len(specs) > 32 {
+		return nil, fmt.Errorf("ranges 最多支持 32 个区间（收到 %d 个）", len(specs))
+	}
+	raw := make([]lineRange, 0, len(specs))
+	for _, s := range specs {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		var start, end int
+		if before, after, ok := strings.Cut(s, "-"); ok {
+			a, err1 := strconv.Atoi(strings.TrimSpace(before))
+			b, err2 := strconv.Atoi(strings.TrimSpace(after))
+			if err1 != nil || err2 != nil || a < 1 || b < a {
+				return nil, fmt.Errorf("非法的行号区间 %q；格式应为 \"起始行-结束行\"（从 1 开始且结束行 >= 起始行），如 \"10-35\"", s)
+			}
+			start, end = a, b
+		} else {
+			n, err := strconv.Atoi(s)
+			if err != nil || n < 1 {
+				return nil, fmt.Errorf("非法的行号区间 %q；格式应为 \"10-35\" 或单行号 \"42\"", s)
+			}
+			start, end = n, n
+		}
+		raw = append(raw, lineRange{Start: start, End: end})
+	}
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	slices.SortFunc(raw, func(a, b lineRange) int {
+		if a.Start != b.Start {
+			return a.Start - b.Start
+		}
+		return a.End - b.End
+	})
+	// 自动合并重叠或相邻区间，减少重复行传输。
+	var merged []lineRange
+	for i := 0; i < len(raw); i++ {
+		r := raw[i]
+		if len(merged) == 0 || r.Start > merged[len(merged)-1].End+1 {
+			merged = append(merged, r)
+		} else if r.End > merged[len(merged)-1].End {
+			merged[len(merged)-1].End = r.End
+		}
+	}
+	return merged, nil
+}
+
+func formatLineRanges(content string, ranges []lineRange, maxLineChars int, raw bool) (string, map[string]any) {
+	lines := strings.Split(content, "\n")
+	if n := len(lines); n > 0 && lines[n-1] == "" {
+		lines = lines[:n-1]
+	}
+	total := len(lines)
+	if total == 0 {
+		return "(空文件)", map[string]any{"total_lines": 0, "range_count": 0}
+	}
+	var sb strings.Builder
+	renderedRanges := make([]map[string]int, 0, len(ranges))
+	for idx, r := range ranges {
+		if idx > 0 {
+			sb.WriteString("\n\n")
+		}
+		if r.Start > total {
+			fmt.Fprintf(&sb, "--- 第 %d-%d 行（超出文件末尾，文件共 %d 行） ---", r.Start, r.End, total)
+			continue
+		}
+		end := r.End
+		if end > total {
+			end = total
+		}
+		fmt.Fprintf(&sb, "--- 第 %d-%d 行 ---\n", r.Start, end)
+		for lineNo := r.Start; lineNo <= end; lineNo++ {
+			ln := lines[lineNo-1]
+			if maxLineChars > 0 && len(ln) > maxLineChars {
+				origLen := len(ln)
+				ln = truncate(ln, maxLineChars) + fmt.Sprintf("[本行共 %d 字符，已截断]", origLen)
+			}
+			if raw {
+				sb.WriteString(ln)
+			} else {
+				fmt.Fprintf(&sb, "%6d\t%s", lineNo, ln)
+			}
+			if lineNo < end {
+				sb.WriteString("\n")
+			}
+		}
+		renderedRanges = append(renderedRanges, map[string]int{"start_line": r.Start, "end_line": end})
+	}
+	return sb.String(), map[string]any{
+		"total_lines": total,
+		"range_count": len(renderedRanges),
+		"ranges":      renderedRanges,
+	}
+}
+
+func trimIncompleteUTF8Tail(b []byte) []byte {
+	for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax; i-- {
+		if !utf8.RuneStart(b[i]) {
+			continue
+		}
+		if utf8.FullRune(b[i:]) {
+			return b
+		}
+		return b[:i]
+	}
+	return b
 }
 
 // isBinary 用"含 NUL 字节或大量非法 UTF-8"来判断二进制。

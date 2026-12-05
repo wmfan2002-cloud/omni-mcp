@@ -11,9 +11,11 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"omni-mcp/internal/fleet"
 	"omni-mcp/internal/globmatch"
@@ -412,33 +414,163 @@ func (t *searchTool) emptyResult(target targetInfo, a searchArgs, root, engine s
 }
 
 func (t *searchTool) formatMatches(target targetInfo, a searchArgs, root string, lines []string, max int, engine string) *mcp.CallToolResult {
+	const (
+		maxSearchLineBytes  = 500
+		maxSearchTotalBytes = 48_000
+	)
 	truncated := len(lines) > max
 	if truncated {
 		lines = lines[:max]
 	}
+
+	// 单行防爆（遇到 minified JS/CSS/JSON 超长行时保留路径行号前缀与命中窗口，不撑爆上下文）+ 总字节预算保护。
+	matchFinder := buildMatchPreviewRegex(a)
+	displayed := make([]string, 0, len(lines))
+	usedBytes := 0
+	budgetTruncated := false
+	var omittedLines []string
+
+	for i, line := range lines {
+		clipped := line
+		if !a.FilesOnly && len(clipped) > maxSearchLineBytes {
+			clipped = clipSearchResultLine(clipped, matchFinder, maxSearchLineBytes)
+		}
+		if usedBytes+len(clipped)+1 > maxSearchTotalBytes && len(displayed) > 0 {
+			budgetTruncated = true
+			omittedLines = lines[i:]
+			break
+		}
+		displayed = append(displayed, clipped)
+		usedBytes += len(clipped) + 1
+	}
+	if budgetTruncated {
+		truncated = true
+	}
+
 	var sb strings.Builder
 	labelText := "条匹配"
 	if a.FilesOnly {
 		labelText = "个文件命中"
 	}
-	fmt.Fprintf(&sb, "%s在 %s 下找到 %d %s（%s）", label(target), root, len(lines), labelText, engine)
+	fmt.Fprintf(&sb, "%s在 %s 下找到 %d %s（%s）", label(target), root, len(displayed), labelText, engine)
 	if strings.Contains(engine, "回退") {
 		sb.WriteString("；回退模式下 glob、context_lines 等参数可能不生效")
 	}
-	if truncated {
+	if budgetTruncated {
+		fmt.Fprintf(&sb, "，因单轮上下文体积上限仅展示前 %d 条", len(displayed))
+	} else if truncated {
 		fmt.Fprintf(&sb, "，已截断到前 %d 条；请收窄 pattern / glob / path 再搜", max)
 	}
 	sb.WriteString("\n\n")
-	sb.WriteString(strings.Join(lines, "\n"))
+	sb.WriteString(strings.Join(displayed, "\n"))
+	if len(omittedLines) > 0 {
+		sb.WriteString("\n\n" + summarizeOmittedSearchFiles(omittedLines))
+	}
 
 	meta := map[string]any{
-		"matches": lines, "count": len(lines),
+		"matches": displayed, "count": len(displayed),
 		"truncated": truncated, "root": root, "engine": engine,
 	}
 	if target.labeled {
 		meta["target"] = target.name
 	}
 	return mcp.Text(sb.String()).WithStructured(meta)
+}
+
+func buildMatchPreviewRegex(a searchArgs) *regexp.Regexp {
+	expr := a.Pattern
+	if a.Literal {
+		expr = regexp.QuoteMeta(expr)
+	}
+	if a.CaseInsensitive {
+		expr = "(?i)" + expr
+	}
+	re, err := regexp.Compile(expr)
+	if err != nil {
+		return nil
+	}
+	return re
+}
+
+// clipSearchResultLine 完整保留 "文件路径:行号:" 前缀，并围绕命中位置截取可读窗口。
+func clipSearchResultLine(line string, re *regexp.Regexp, maxBytes int) string {
+	if len(line) <= maxBytes {
+		return line
+	}
+	prefix := ""
+	body := line
+	if loc := searchLinePathRE.FindStringIndex(line); loc != nil && loc[0] == 0 && loc[1] < maxBytes/2 {
+		prefix = line[:loc[1]]
+		body = line[loc[1]:]
+	}
+	budget := maxBytes - len(prefix)
+	if budget < 80 {
+		budget = 80
+	}
+	origBodyLen := len(body)
+	start := 0
+	if re != nil {
+		if m := re.FindStringIndex(body); m != nil && m[0] > budget/3 {
+			start = m[0] - budget/3
+		}
+	}
+	for start < len(body) && !utf8.RuneStart(body[start]) {
+		start++
+	}
+	end := start + budget
+	if end > len(body) {
+		end = len(body)
+	}
+	if end < len(body) {
+		for end > start && !utf8.RuneStart(body[end]) {
+			end--
+		}
+	}
+	snippet := body[start:end]
+	if start > 0 {
+		snippet = "…" + snippet
+	}
+	return fmt.Sprintf("%s%s …[单行共 %d 字节已截断，用 read 查看]", prefix, snippet, origBodyLen)
+}
+
+func summarizeOmittedSearchFiles(omitted []string) string {
+	counts := map[string]int{}
+	for _, line := range omitted {
+		if line == "--" {
+			continue
+		}
+		p := line
+		if m := searchLinePathRE.FindStringSubmatch(line); m != nil {
+			p = m[1]
+		}
+		counts[p]++
+	}
+	type fileHit struct {
+		path  string
+		count int
+	}
+	ranking := make([]fileHit, 0, len(counts))
+	for p, c := range counts {
+		ranking = append(ranking, fileHit{path: p, count: c})
+	}
+	sort.Slice(ranking, func(i, j int) bool {
+		if ranking[i].count != ranking[j].count {
+			return ranking[i].count > ranking[j].count
+		}
+		return ranking[i].path < ranking[j].path
+	})
+	top := make([]string, 0, 5)
+	for i, item := range ranking {
+		if i >= 5 {
+			break
+		}
+		top = append(top, fmt.Sprintf("%s ×%d", item.path, item.count))
+	}
+	if len(top) == 0 {
+		return fmt.Sprintf("⚠️ 其余 %d 行上下文因体积预算已省略；请缩小 path 或 glob 再搜。", len(omitted))
+	}
+	return fmt.Sprintf("⚠️ 其余 %d 条命中分布在 %d 个文件中（如 %s）；请用 path / glob 收窄或直接 read 目标文件。",
+		len(omitted), len(ranking), strings.Join(top, "、"))
 }
 
 func (t *searchTool) searchRemote(ctx context.Context, target targetInfo, guard *policy.PathGuard, a searchArgs, root string, max int) (*mcp.CallToolResult, error) {
