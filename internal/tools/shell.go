@@ -26,6 +26,8 @@ type shellArgs struct {
 	RunInBackground bool              `json:"run_in_background"`
 	Label           string            `json:"label"`
 	ConfirmToken    string            `json:"confirm_token"`
+	Compact         string            `json:"compact"`
+	MaxOutputChars  int               `json:"max_output_chars"`
 }
 
 func (t *shellTool) Definition() mcp.ToolDef {
@@ -62,11 +64,11 @@ func (t *shellTool) DefinitionFor(p mcp.Principal) mcp.ToolDef {
 - 管道、重定向、循环和命令连接符必须符合 target 对应的 shell 语法。
 - 默认工作目录：%s；可用 workdir 指定，相对路径都相对于它。
 - 默认超时 %s，最长 %s；超时会连同子进程一起杀掉。
-- 长任务（编译、备份、压测）请设 run_in_background=true，然后用 shell_output 拉输出、shell_kill 结束。
-- stdin 为空时命令的标准输入立即结束，交互式命令会直接失败而不是卡住；需要喂输入就填 stdin。
-- 输出超过 %d 字节会保留头尾、省略中间。
+	- 长任务（编译、备份、压测）请设 run_in_background=true，然后用 shell_output 拉输出、shell_kill 结束。
+	- stdin 为空时命令的标准输入立即结束，交互式命令会直接失败而不是卡住；需要喂输入就填 stdin。
+	- 默认启用智能降噪（compact="auto"：剥离 ANSI 控制码、合并回车进度条、折叠刷屏通过日志并按 1/3 头 + 2/3 尾控制单轮体积，完整保留所有报错与汇总）；需要未裁剪原文时传 compact="none"（底层上限 %d 字节）。
 
-%s`,
+	%s`,
 			targetDoc, workdirDoc, cfg.DefaultTimeout, cfg.MaxTimeout, cfg.MaxOutputBytes, t.securityGuidance(p)),
 		InputSchema: t.d.schemaWithTargetFor(p, map[string]any{
 			"command":           strProp("要执行的命令；按 target 对应的 shell 语法编写"),
@@ -77,6 +79,8 @@ func (t *shellTool) DefinitionFor(p mcp.Principal) mcp.ToolDef {
 			"run_in_background": boolProp("丢到后台运行，立即返回进程 id"),
 			"label":             strProp("后台任务的备注名，便于在 shell_list 里辨认"),
 			"confirm_token":     strProp("二次确认令牌：仅当上一次调用因高风险被拦下时填入"),
+			"compact":           enumProp("输出降噪级别：auto（默认，清理控制符并折叠刷屏噪音）| aggressive（激进精简）| none（保留原始输出）", CompactAuto, CompactAggressive, CompactNone),
+			"max_output_chars":  intProp("单次返回输出的最大字节预算（可选，超出按 1/3 头 + 2/3 尾保留）", 512, cfg.MaxOutputBytes),
 		}, "command"),
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "执行 shell 命令",
@@ -141,6 +145,11 @@ func (t *shellTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.CallToo
 	if strings.TrimSpace(a.Command) == "" {
 		return mcp.ToolError("command 不能为空"), nil
 	}
+	compactMode, err := normalizeCompactMode(a.Compact)
+	if err != nil {
+		return mcp.ToolError("%s", err.Error()), nil
+	}
+	a.Compact = compactMode
 	target, err := t.d.resolveTargetFor(cc.Principal, a.Target)
 	if err != nil {
 		return mcp.ToolError("%s", err.Error()), nil
@@ -280,11 +289,34 @@ func (t *shellTool) runForeground(cc *mcp.CallContext, a shellArgs, target targe
 	if res.Truncated {
 		sb.WriteString("\n⚠️ 输出过长，已省略中间部分")
 	}
+	stdoutText, outStats := compactTerminalOutput(res.Stdout, CompactOptions{
+		Mode:           a.Compact,
+		MaxOutputChars: a.MaxOutputChars,
+	})
+	stderrText, errStats := compactTerminalOutput(res.Stderr, CompactOptions{
+		Mode:           a.Compact,
+		MaxOutputChars: a.MaxOutputChars,
+	})
+	combinedStats := CompactStats{
+		Mode:          a.Compact,
+		RawBytes:      outStats.RawBytes + errStats.RawBytes,
+		ReturnedBytes: outStats.ReturnedBytes + errStats.ReturnedBytes,
+		FoldedLines:   outStats.FoldedLines + errStats.FoldedLines,
+		BudgetTrimmed: outStats.BudgetTrimmed || errStats.BudgetTrimmed,
+		Compacted:     outStats.Compacted || errStats.Compacted,
+	}
+	if combinedStats.RawBytes > combinedStats.ReturnedBytes {
+		combinedStats.SavedBytes = combinedStats.RawBytes - combinedStats.ReturnedBytes
+		combinedStats.SavedPercent = combinedStats.SavedBytes * 100 / combinedStats.RawBytes
+	}
+	if notice := formatCompactNotice(combinedStats); notice != "" {
+		sb.WriteString("\n" + notice)
+	}
 	sb.WriteString("\n\n")
-	sb.WriteString(section("stdout", res.Stdout))
-	if strings.TrimSpace(res.Stderr) != "" {
+	sb.WriteString(section("stdout", stdoutText))
+	if strings.TrimSpace(stderrText) != "" {
 		sb.WriteString("\n")
-		sb.WriteString(section("stderr", res.Stderr))
+		sb.WriteString(section("stderr", stderrText))
 	}
 
 	meta := map[string]any{
@@ -293,6 +325,12 @@ func (t *shellTool) runForeground(cc *mcp.CallContext, a shellArgs, target targe
 		"timed_out":   res.TimedOut,
 		"workdir":     workdir,
 		"truncated":   res.Truncated,
+		"compacted":   combinedStats.Compacted,
+	}
+	if combinedStats.Compacted {
+		meta["raw_bytes"] = combinedStats.RawBytes
+		meta["returned_bytes"] = combinedStats.ReturnedBytes
+		meta["saved_percent"] = combinedStats.SavedPercent
 	}
 	if target.labeled {
 		meta["target"] = target.name

@@ -80,6 +80,7 @@ type shellOutputArgs struct {
 	OnlyNew   bool   `json:"only_new"`
 	TailLines int    `json:"tail_lines"`
 	WaitMS    int    `json:"wait_ms"`
+	Compact   string `json:"compact"`
 }
 
 func (t *shellOutputTool) Definition() mcp.ToolDef {
@@ -88,14 +89,16 @@ func (t *shellOutputTool) Definition() mcp.ToolDef {
 		Title: "读取后台任务输出",
 		Description: `读取后台进程（shell 的 run_in_background）已捕获的 stdout+stderr。
 
-- only_new=true 只返回上一次带 only_new 的读取之后新增的部分，适合轮询长任务。
-- tail_lines 只看最后 N 行。
-- wait_ms 可以先等一会儿再读（最长 60000 毫秒），省得空轮询。`,
+	- only_new=true 只返回上一次带 only_new 的读取之后新增的部分，适合轮询长任务。
+	- tail_lines 只看最后 N 行。
+	- wait_ms 可以先等一会儿再读（最长 60000 毫秒），省得空轮询。
+	- 默认开启 compact="auto" 剥离 ANSI 控制码与刷屏噪音；需原始输出可传 compact="none"。`,
 		InputSchema: schema(map[string]any{
 			"process_id": strProp("shell 返回的后台进程 id"),
 			"only_new":   boolProp("只返回自上一次带 only_new 的读取以来的新增输出"),
 			"tail_lines": intProp("只返回最后 N 行", 1, 10000),
 			"wait_ms":    intProp("读取前先等待的毫秒数（进程结束会提前返回）", 0, 60000),
+			"compact":    enumProp("输出降噪级别：auto（默认）| aggressive | none", CompactAuto, CompactAggressive, CompactNone),
 		}, "process_id"),
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: mcp.Ptr(true)},
 	}
@@ -105,6 +108,10 @@ func (t *shellOutputTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.C
 	var a shellOutputArgs
 	if err := decodeArgs(raw, &a); err != nil {
 		return nil, mcp.Errorf(mcp.CodeInvalidParams, "%s", err.Error())
+	}
+	compactMode, err := normalizeCompactMode(a.Compact)
+	if err != nil {
+		return mcp.ToolError("%s", err.Error()), nil
 	}
 	p, ok := t.d.Procs.Get(a.ProcessID)
 	if !ok {
@@ -121,6 +128,7 @@ func (t *shellOutputTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.C
 	if a.TailLines > 0 {
 		out = tailLines(out, a.TailLines)
 	}
+	out, cstats := compactTerminalOutput(out, CompactOptions{Mode: compactMode})
 
 	running, code, runErr, _ := p.Status()
 	targetPrefix := ""
@@ -136,12 +144,16 @@ func (t *shellOutputTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.C
 			fmt.Fprintf(&sb, "错误: %v\n", runErr)
 		}
 	}
+	if notice := formatCompactNotice(cstats); notice != "" {
+		sb.WriteString(notice + "\n")
+	}
 	sb.WriteString("\n")
 	sb.WriteString(section("output", out))
 
 	meta := map[string]any{
 		"process_id": p.ID, "running": running, "exit_code": code,
 		"output": out, "total_bytes": p.out.Total(),
+		"compacted": cstats.Compacted,
 	}
 	if t.d.fleetEnabled() {
 		meta["target"] = p.Target
