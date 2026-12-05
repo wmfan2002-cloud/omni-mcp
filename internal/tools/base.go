@@ -52,6 +52,7 @@ func All(d *Deps) []mcp.Handler {
 		&applyPatchTool{d: d},
 		&searchTool{d: d},
 		&globTool{d: d},
+		&checkpointTool{d: d},
 	}
 	if d.serversEnabled() {
 		candidates = append(candidates, &serversTool{d: d})

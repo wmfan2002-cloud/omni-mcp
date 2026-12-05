@@ -41,7 +41,7 @@ const fleetInstructions = `你连着用户的一组服务器，机器列表见�
 
 危险命令会被拦下并返回 confirm_token：先向用户说明后果，用户同意后再带上 token 重发。
 
-改远端文件优先用 apply_patch，它按上下文定位，不会覆盖没读过的内容。`
+改文件优先用 apply_patch；读同一文件多处代码优先用 read 的 ranges 一次合并读取；长对话换窗或换号前可用 checkpoint 保存与恢复进度。`
 
 const agentInstructions = `Windows、Linux 与 macOS Agent 会在运行 omni-mcp agent 后通过 HTTPS 主动接入，不需要开放设备入站端口或配置公网 IP。设备出现在 target 和 servers 列表里。
 
@@ -54,8 +54,9 @@ const singleInstructions = `这是 Hub 所在机器上的基础工具集，你�
 - read / apply_patch：读文件和改文件。read 默认带行号，apply_patch 靠上下文定位。
 - search：按内容搜正则。glob：按文件名模式找文件。
 
-建议的工作方式：先用 glob / search 摸清情况，用 read 确认要改的内容，
-再用 apply_patch 落改动，最后用 shell 跑测试或重启服务验证。
+	建议的工作方式：先用 glob / search 摸清情况，用 read 确认要改的内容，
+	再用 apply_patch 落改动，最后用 shell 跑测试或重启服务验证。
+	读同一文件多个位置时优先传 read(ranges=...) 合并读取；跨会话或换号交接时用 checkpoint 保存和恢复进度。
 
 关于安全拦截：绝大多数命令直接执行。少数破坏性操作会被拦下并返回 confirm_token，
 这时应当先向用户说明这条命令会做什么、有什么后果，得到同意后再带 token 重发。

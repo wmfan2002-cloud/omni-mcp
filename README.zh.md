@@ -126,9 +126,17 @@ Agent 按设备名使用独立令牌，校验 TLS 证书并自动重试断开的
 
 1. `servers` 查看已连接机器、系统、工作目录和命令执行开关。
 2. `glob(target="office-pc", pattern="**/*.sln")` 查找注册目录里的 solution。
-3. `read(target="office-pc", path="D:\\Projects\\App\\README.md")` 读取文件。
+3. `read(target="office-pc", path="D:\\Projects\\App\\README.md", ranges=["1-30", "80-110"])` 一次合并读取多个行号区间（超大日志可用 `head_bytes` 安全预览）。
 4. `search(target="office-pc", path="D:\\Projects\\App", pattern="TODO")` 搜索项目。
 5. 确认文件工具按预期工作后，再调用 `apply_patch` 测试编辑。
+6. 长对话需要重开窗口或切换网页账号时，调用 `checkpoint(action="save", ...)` 保存结构化进度，在新对话调用 `checkpoint(action="load")` 一键续做。
+
+## 内置上下文省流与对话自愈优化
+
+- **终端输出智能降噪（`shell` / `shell_output`）**：默认开启 `compact="auto"`，自动剥离 ANSI 颜色控制符、合并 `\r` 进度条覆盖、折叠单测通过与下载编译刷屏行（100% 保留报错、告警与汇总），并按 1/3 头 + 2/3 尾控制单轮上下文体积；传 `compact="none"` 可查看完整原文。
+- **多区间合并读取与搜索防爆（`read` / `search`）**：`read` 支持 `ranges` 单次合并读取同一文件多处代码、支持 `head_bytes` 免命令预览超大文件；`search` 自动裁剪压缩版（minified）超长单行并限制单轮总返回体积，超出时汇总剩余命中的文件分布。
+- **幻觉工具名与权限自愈引导**：自动兼容带前缀工具调用，对编造的工具名（如 `edit_file`、`grep`）返回一对一替代指引而不触发协议断连；路径越界或未开启 `--allow-exec` 时直接返回当前已登记的允许目录并引导改用原生文件工具。
+- **跨会话 / 跨账号交接检查点（`checkpoint`）**：按用户隔离保存带 16 KB 省流预算门禁的结构化任务检查点（目标、已完成与验证、关键决定、关联文件、下一步待办），换窗口、换账号或换 AI 客户端都能一轮恢复上下文。
 
 Agent 内部使用 Go `os.Root`，文件操作会拒绝越过每个注册目录的符号链接/reparse-point 路径。目录白名单适用于 Hub 的原生文件、搜索与 glob 工具。
 

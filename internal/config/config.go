@@ -743,6 +743,7 @@ var reservedToolNames = map[string]bool{
 	"shell": true, "shell_output": true, "shell_kill": true, "shell_list": true,
 	"read": true, "write": true, "apply_patch": true, "search": true, "glob": true,
 	"list_dir": true, "servers": true, "query": true, "skill": true, "fleetherd_task": true,
+	"checkpoint": true,
 }
 
 // normalizeUpstreams 校验上游 MCP 透传配置并补齐默认值。

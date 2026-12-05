@@ -61,9 +61,17 @@ After `已连接 Omni MCP Hub` appears, reconnect your Gemini/Claude MCP client,
 
 ```text
 glob(target="office-pc", pattern="**/*.sln")
-read(target="office-pc", path="D:\\Projects\\App\\README.md")
+read(target="office-pc", path="D:\\Projects\\App\\README.md", ranges=["1-30", "80-110"])
 search(target="office-pc", path="D:\\Projects\\App", pattern="TODO")
 apply_patch(target="office-pc", patch="...")
+checkpoint(action="save", key="app-refactor", goal="...", next_steps="...")
+
+## Built-in Context & Conversation Optimizations
+
+- **Smart terminal output compaction (`shell` & `shell_output`)**: `compact="auto"` (default) strips ANSI control codes, collapses `\r` progress overwrites, folds repetitive pass/download boilerplate while keeping every error/warning intact, and applies an asymmetric 1/3 head + 2/3 tail context budget (`compact="none"` returns raw output).
+- **Multi-range batch file reads & oversized file preview (`read` & `search`)**: `read(ranges=["10-35", "120-160"])` merges intervals in one round-trip, `head_bytes` previews large logs without requiring `--allow-exec`, and `search` clips minified single-line dumps around matches within a 48 KB per-turn budget.
+- **Self-healing tool & workspace guidance**: Normalizes accidental namespace prefixes (e.g. `omni-mcp.read`) and returns actionable self-correction hints (including registered `--allow-dir` roots) instead of stalling on hallucinated tool names or disabled shell permissions.
+- **Cross-chat & cross-account handoff (`checkpoint`)**: Saves and restores structured 16 KB-budgeted task checkpoints (`save` / `load` / `list` / `delete`) so new chats or alternate accounts resume work in one call.
 ```
 
 The Agent can run automatically at user sign-in through Task Scheduler on Windows or a user service on Linux/macOS. It disappears from the target list while offline and automatically re-registers on reconnect.

@@ -11,7 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -553,11 +553,11 @@ func summarizeOmittedSearchFiles(omitted []string) string {
 	for p, c := range counts {
 		ranking = append(ranking, fileHit{path: p, count: c})
 	}
-	sort.Slice(ranking, func(i, j int) bool {
-		if ranking[i].count != ranking[j].count {
-			return ranking[i].count > ranking[j].count
+	slices.SortFunc(ranking, func(a, b fileHit) int {
+		if a.count != b.count {
+			return b.count - a.count
 		}
-		return ranking[i].path < ranking[j].path
+		return strings.Compare(a.path, b.path)
 	})
 	top := make([]string, 0, 5)
 	for i, item := range ranking {

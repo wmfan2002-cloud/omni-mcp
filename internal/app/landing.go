@@ -1332,8 +1332,8 @@ var landingTmpl = template.Must(template.New("landing").Parse(`<!doctype html>
         read: {
           cat: "fs",
           catLabel: "文件系统",
-          desc: "按行号偏移量分页读取指定节点沙箱内的文本文件，或安全检视图像元数据，内置大小上限保护。",
-          sig: "参数: { target?: string, path: string, offset?: number, limit?: number }"
+          desc: "分页或多区间合并（ranges）读取指定节点沙箱内的文本文件与图像，支持 head_bytes 安全预览超大文件。",
+          sig: "参数: { target?: string, path: string, ranges?: string[], offset?: number, limit?: number }"
         },
         glob: {
           cat: "fs",
@@ -1356,8 +1356,8 @@ var landingTmpl = template.Must(template.New("landing").Parse(`<!doctype html>
         shell: {
           cat: "exec",
           catLabel: "终端会话",
-          desc: "在已显式开启命令执行权限的目标节点上运行终端指令（Bash / PowerShell），受高危命令确认策略约束。",
-          sig: "参数: { target?: string, command: string, cwd?: string, timeout_ms?: number }"
+          desc: "在目标节点上运行终端指令（Bash / PowerShell），默认内置刷屏日志智能降噪与 1/3 头 + 2/3 尾上下文预算保护。",
+          sig: "参数: { target?: string, command: string, workdir?: string, compact?: 'auto'|'aggressive'|'none' }"
         },
         shell_output: {
           cat: "exec",
@@ -1370,6 +1370,12 @@ var landingTmpl = template.Must(template.New("landing").Parse(`<!doctype html>
           catLabel: "终端会话",
           desc: "向指定的后台终端会话发送终止信号并回收子进程资源。",
           sig: "参数: { target?: string, session_id: string }"
+        },
+        checkpoint: {
+          cat: "fleet",
+          catLabel: "上下文交接",
+          desc: "保存与恢复带 16 KB 省流预算约束的结构化任务检查点，支持长对话压缩续聊、多账号额度接力与跨客户端无缝交接。",
+          sig: "参数: { action: 'save'|'load'|'list'|'delete', key?: string, goal?: string, next_steps?: string }"
         }
       };
 
