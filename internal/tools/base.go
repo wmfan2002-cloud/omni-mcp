@@ -52,6 +52,7 @@ func All(d *Deps) []mcp.Handler {
 		&applyPatchTool{d: d},
 		&searchTool{d: d},
 		&globTool{d: d},
+		&gitInspectTool{d: d},
 		&checkpointTool{d: d},
 	}
 	if d.serversEnabled() {

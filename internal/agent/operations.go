@@ -88,6 +88,8 @@ func summarizeOperation(method string, raw json.RawMessage) string {
 		Command string `json:"command"`
 		ID      string `json:"id"`
 		Signal  string `json:"signal"`
+		Action  string `json:"action"`
+		Ref     string `json:"ref"`
 	}
 	_ = json.Unmarshal(raw, &fields)
 	var summary string
@@ -108,6 +110,8 @@ func summarizeOperation(method string, raw json.RawMessage) string {
 		}
 	case "system.info":
 		summary = "health probe"
+	case "git.inspect":
+		summary = strings.TrimSpace("git " + fields.Action + " " + fields.Ref)
 	default:
 		summary = fields.Path
 	}
@@ -192,6 +196,12 @@ func (c *Client) dispatch(ctx context.Context, method string, raw json.RawMessag
 			return nil, err
 		}
 		return c.glob(ctx, request)
+	case "git.inspect":
+		var request fleet.AgentGitRequest
+		if err := json.Unmarshal(raw, &request); err != nil {
+			return nil, err
+		}
+		return c.gitInspect(ctx, request)
 	case "system.info":
 		return c.systemInfo(ctx)
 	default:
@@ -855,16 +865,149 @@ func (c *Client) glob(ctx context.Context, request fleet.AgentGlobRequest) (flee
 }
 
 type systemInfo struct {
-	Name      string `json:"name"`
-	OS        string `json:"os"`
-	Shell     string `json:"shell"`
-	Version   string `json:"version"`
-	Workdir   string `json:"workdir"`
-	AllowExec bool   `json:"allow_exec"`
+	Name      string   `json:"name"`
+	OS        string   `json:"os"`
+	Shell     string   `json:"shell"`
+	Version   string   `json:"version"`
+	Workdir   string   `json:"workdir"`
+	AllowExec bool     `json:"allow_exec"`
+	GuideDocs []string `json:"guide_docs,omitempty"`
 }
 
 func (c *Client) systemInfo(ctx context.Context) (systemInfo, error) {
-	return systemInfo{Name: c.opts.Name, OS: runtime.GOOS, Shell: agentShellName(runtime.GOOS), Version: c.opts.Version, Workdir: c.roots[0].Name(), AllowExec: c.opts.AllowExec}, nil
+	var docs []string
+	if len(c.roots) > 0 {
+		for _, candidate := range []string{"AGENTS.md", "CLAUDE.md", ".omni-checkpoint.md"} {
+			if st, err := c.roots[0].Stat(candidate); err == nil && !st.IsDir() {
+				docs = append(docs, candidate)
+			}
+		}
+	}
+	return systemInfo{
+		Name: c.opts.Name, OS: runtime.GOOS, Shell: agentShellName(runtime.GOOS),
+		Version: c.opts.Version, Workdir: c.roots[0].Name(), AllowExec: c.opts.AllowExec,
+		GuideDocs: docs,
+	}, nil
+}
+
+var safeAgentGitRefRE = regexp.MustCompile(`^[A-Za-z0-9._/~^@][A-Za-z0-9._/~^@:-]{0,127}$`)
+
+// gitInspect 在已登记工作区内执行受限只读 git 命令（无需开启 --allow-exec，禁用外部 diff/hook/网络协议）。
+func (c *Client) gitInspect(ctx context.Context, req fleet.AgentGitRequest) (fleet.AgentGitResult, error) {
+	gitBin, err := exec.LookPath("git")
+	if err != nil {
+		return fleet.AgentGitResult{}, fmt.Errorf("git is not installed on Agent %q", c.opts.Name)
+	}
+	dirArg := strings.TrimSpace(req.Path)
+	if dirArg == "" {
+		dirArg = c.roots[0].Name()
+	}
+	root, rel, repoDir, err := c.resolve(dirArg)
+	if err != nil {
+		return fleet.AgentGitResult{}, err
+	}
+	info, err := root.Stat(rel)
+	if err != nil {
+		return fleet.AgentGitResult{}, err
+	}
+	if !info.IsDir() {
+		repoDir = filepath.Dir(repoDir)
+	}
+	ref := strings.TrimSpace(req.Ref)
+	if ref != "" && (strings.HasPrefix(ref, "-") || !safeAgentGitRefRE.MatchString(ref)) {
+		return fleet.AgentGitResult{}, fmt.Errorf("invalid git ref %q", req.Ref)
+	}
+	var relFilter string
+	if fp := strings.TrimSpace(req.FilePath); fp != "" {
+		if strings.HasPrefix(fp, "-") || strings.Contains(fp, "..") {
+			return fleet.AgentGitResult{}, fmt.Errorf("invalid git file_path %q", req.FilePath)
+		}
+		relFilter = fp
+	}
+
+	baseArgs := []string{
+		"--no-pager",
+		"-c", "core.fsmonitor=false",
+		"-c", "protocol.allow=never",
+		"-c", "diff.external=",
+		"-c", "color.ui=never",
+	}
+	appendPathFilter := func(args []string) []string {
+		if relFilter != "" {
+			args = append(args, "--", relFilter)
+		}
+		return args
+	}
+
+	runOnce := func(subArgs []string) (string, bool, error) {
+		fullArgs := append(append([]string(nil), baseArgs...), subArgs...)
+		cmd := exec.CommandContext(ctx, gitBin, fullArgs...)
+		cmd.Dir = repoDir
+		cmd.Env = commandEnvironment(map[string]string{"GIT_TERMINAL_PROMPT": "0"})
+		process.Configure(cmd)
+		cmd.Cancel = func() error { return process.Terminate(cmd) }
+		cmd.WaitDelay = 2 * time.Second
+		out := fleet.NewCapWriter(maxProcessOutputBytes)
+		errOut := fleet.NewCapWriter(64 << 10)
+		cmd.Stdout, cmd.Stderr = out, errOut
+		if runErr := cmd.Run(); runErr != nil {
+			detail := strings.TrimSpace(errOut.String())
+			if detail == "" {
+				detail = runErr.Error()
+			}
+			return "", false, fmt.Errorf("git %s failed: %s", req.Action, detail)
+		}
+		return out.String(), out.Truncated(), nil
+	}
+
+	switch strings.ToLower(strings.TrimSpace(req.Action)) {
+	case "status":
+		text, trunc, err := runOnce(appendPathFilter([]string{"status", "--short", "--branch"}))
+		return fleet.AgentGitResult{Output: text, Truncated: trunc}, err
+	case "diff":
+		args := []string{"diff", "--no-ext-diff", "--no-textconv"}
+		if req.Staged {
+			args = append(args, "--staged")
+		}
+		if ref != "" {
+			args = append(args, ref)
+		}
+		text, trunc, err := runOnce(appendPathFilter(args))
+		return fleet.AgentGitResult{Output: text, Truncated: trunc}, err
+	case "log":
+		n := req.MaxCount
+		if n <= 0 || n > 100 {
+			n = 20
+		}
+		args := []string{"log", "--oneline", "--decorate", fmt.Sprintf("-n%d", n)}
+		if ref != "" {
+			args = append(args, ref)
+		}
+		text, trunc, err := runOnce(appendPathFilter(args))
+		return fleet.AgentGitResult{Output: text, Truncated: trunc}, err
+	case "show":
+		targetRef := ref
+		if targetRef == "" {
+			targetRef = "HEAD"
+		}
+		args := []string{"show", "--no-ext-diff", "--no-textconv", "--stat", "--patch", targetRef}
+		text, trunc, err := runOnce(appendPathFilter(args))
+		return fleet.AgentGitResult{Output: text, Truncated: trunc}, err
+	case "review":
+		targetRef := ref
+		if targetRef == "" {
+			targetRef = "HEAD"
+		}
+		statusText, _, _ := runOnce([]string{"status", "--short", "--branch"})
+		showText, trunc, err := runOnce(appendPathFilter([]string{"show", "--no-ext-diff", "--no-textconv", "--stat", "--patch", targetRef}))
+		if err != nil {
+			return fleet.AgentGitResult{}, err
+		}
+		combined := "=== Repository Status ===\n" + strings.TrimSpace(statusText) + "\n\n=== Commit Review Target (" + targetRef + ") ===\n" + showText
+		return fleet.AgentGitResult{Output: combined, Truncated: trunc}, nil
+	default:
+		return fleet.AgentGitResult{}, fmt.Errorf("unsupported git.inspect action %q", req.Action)
+	}
 }
 
 func (c *Client) commandWorkdir(raw string) (string, error) {

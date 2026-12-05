@@ -69,7 +69,8 @@ checkpoint(action="save", key="app-refactor", goal="...", next_steps="...")
 ## Built-in Context & Conversation Optimizations
 
 - **Smart terminal output compaction (`shell` & `shell_output`)**: `compact="auto"` (default) strips ANSI control codes, collapses `\r` progress overwrites, folds repetitive pass/download boilerplate while keeping every error/warning intact, and applies an asymmetric 1/3 head + 2/3 tail context budget (`compact="none"` returns raw output).
-- **Multi-range batch file reads & oversized file preview (`read` & `search`)**: `read(ranges=["10-35", "120-160"])` merges intervals in one round-trip, `head_bytes` previews large logs without requiring `--allow-exec`, and `search` clips minified single-line dumps around matches within a 48 KB per-turn budget.
+- **Batch & multi-range file reads (`read` & `search`)**: `read` merges multiple line intervals (`ranges=["10-35", "120-160"]`), batches up to 10 files in one round-trip (`paths=[...]`), and safely previews large logs (`head_bytes`) without `--allow-exec`; `search` clips minified single-line dumps around matches within a 48 KB budget.
+- **Read-only Git inspection & commit review (`git_inspect`)**: Inspects `status`, `diff`, `log`, `show`, and structured commit `review` bundles on local, SSH, and desktop Agents **even when `--allow-exec` is disabled** (no shell, hooks, or external diff drivers).
 - **Self-healing tool & workspace guidance**: Normalizes accidental namespace prefixes (e.g. `omni-mcp.read`) and returns actionable self-correction hints (including registered `--allow-dir` roots) instead of stalling on hallucinated tool names or disabled shell permissions.
 - **Cross-chat & cross-account handoff (`checkpoint`)**: Saves and restores structured 16 KB-budgeted task checkpoints (`save` / `load` / `list` / `delete`) so new chats or alternate accounts resume work in one call.
 ```

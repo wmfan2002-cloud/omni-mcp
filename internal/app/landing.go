@@ -1376,6 +1376,12 @@ var landingTmpl = template.Must(template.New("landing").Parse(`<!doctype html>
           catLabel: "上下文交接",
           desc: "保存与恢复带 16 KB 省流预算约束的结构化任务检查点，支持长对话压缩续聊、多账号额度接力与跨客户端无缝交接。",
           sig: "参数: { action: 'save'|'load'|'list'|'delete', key?: string, goal?: string, next_steps?: string }"
+        },
+        git_inspect: {
+          cat: "fs",
+          catLabel: "代码审查",
+          desc: "在无需开放任意 shell 执行权限的前提下，安全只读查看工作区 Git 状态、差异、日志及生成提交审查数据包。",
+          sig: "参数: { target?: string, action: 'status'|'diff'|'log'|'show'|'review', ref?: string }"
         }
       };
 

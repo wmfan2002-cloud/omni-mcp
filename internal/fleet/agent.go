@@ -128,6 +128,20 @@ type AgentGlobResult struct {
 	Truncated bool           `json:"truncated"`
 }
 
+type AgentGitRequest struct {
+	Path     string `json:"path,omitempty"`
+	Action   string `json:"action"` // status | diff | log | show | review
+	Ref      string `json:"ref,omitempty"`
+	FilePath string `json:"file_path,omitempty"`
+	Staged   bool   `json:"staged,omitempty"`
+	MaxCount int    `json:"max_count,omitempty"`
+}
+
+type AgentGitResult struct {
+	Output    string `json:"output"`
+	Truncated bool   `json:"truncated"`
+}
+
 type AgentFS struct {
 	Control  AgentControl
 	Target   string
@@ -208,6 +222,12 @@ func (r *AgentFS) Search(ctx context.Context, request AgentSearchRequest) (Agent
 func (r *AgentFS) Glob(ctx context.Context, request AgentGlobRequest) (AgentGlobResult, error) {
 	var result AgentGlobResult
 	err := r.Control.Call(ctx, r.Target, "fs.glob", request, &result)
+	return result, err
+}
+
+func (r *AgentFS) GitInspect(ctx context.Context, request AgentGitRequest) (AgentGitResult, error) {
+	var result AgentGitResult
+	err := r.Control.Call(ctx, r.Target, "git.inspect", request, &result)
 	return result, err
 }
 

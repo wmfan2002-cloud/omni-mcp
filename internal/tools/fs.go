@@ -26,8 +26,10 @@ type readTool struct {
 type readArgs struct {
 	Target string `json:"target"`
 	Path   string `json:"path"`
-	Offset int    `json:"offset"`
-	Limit  int    `json:"limit"`
+	// Paths 支持一轮批量合并读取多个小文件（最多 10 个），减少网页端多轮工具往返。
+	Paths  []string `json:"paths"`
+	Offset int      `json:"offset"`
+	Limit  int      `json:"limit"`
 	// Ranges 支持一次读取同一文件的多个行号区间（如 ["10-35", "120-160"]），自动排序合并重叠段，省去多轮往返。
 	Ranges []string `json:"ranges"`
 	// HeadBytes 允许在超大文本文件超过 max_read_bytes 时仅拉取前 N 字节预览（兼容未开启 shell 的 Agent）。
@@ -48,7 +50,8 @@ func (t *readTool) DefinitionFor(p mcp.Principal) mcp.ToolDef {
 		remoteDoc = "远端图片同样直接返回。"
 	}
 	props := map[string]any{
-		"path":       strProp("文件路径（绝对或相对工作目录）"),
+		"path":       strProp("单个文件路径（与 paths 二选一）"),
+		"paths":      arrProp("批量读取多个文本文件路径（最多 10 个，共享 48 KB 预算，省去多轮往返）", map[string]any{"type": "string"}),
 		"offset":     intProp("起始行号（从 1 开始）", 1, 0),
 		"limit":      intProp("读取行数上限", 1, 0),
 		"ranges":     arrProp("合并读取多段行区间，如 [\"10-35\",\"120-160\"]", map[string]any{"type": "string"}),
@@ -68,9 +71,9 @@ func (t *readTool) DefinitionFor(p mcp.Principal) mcp.ToolDef {
 		Name:  "read",
 		Title: "读取文件",
 		Description: fmt.Sprintf(`读取文本文件（默认带行号，默认最多 %d 行 / 32 KB 自动分页）或图片（超 %dpx / %s 自动缩放转 JPEG）。%s%s
-- 读同文件多处优先传 ranges 一次合并读取；大文件用 offset/limit 或 head_bytes 分段读；其他二进制与私钥凭据文件拒绝读取。`,
+- 读同文件多处传 ranges 合并读取，读多个小文件传 paths 一次批量读取；大文件用 offset/limit 或 head_bytes 分段读。`,
 			fs.DefaultLines, fs.ImageMaxEdge, humanBytes(int64(fs.MaxImageBytes)), remoteDoc, urlDoc),
-		InputSchema: t.d.schemaWithTargetFor(p, props, "path"),
+		InputSchema: t.d.schemaWithTargetFor(p, props),
 		Annotations: &mcp.ToolAnnotations{
 			ReadOnlyHint:    mcp.Ptr(true),
 			IdempotentHint:  mcp.Ptr(true),
@@ -95,6 +98,12 @@ func (t *readTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.CallTool
 	target, err := t.d.resolveTargetFor(cc.Principal, a.Target)
 	if err != nil {
 		return mcp.ToolError("%s", err.Error()), nil
+	}
+	if len(a.Paths) > 0 && strings.TrimSpace(a.Path) == "" {
+		return t.readBatch(cc, target, a.Paths, a.Raw)
+	}
+	if strings.TrimSpace(a.Path) == "" {
+		return mcp.ToolError("path 不能为空（读取单个文件传 path，批量读取多个文件传 paths）"), nil
 	}
 	fsys, guard := t.d.fsFor(target)
 	abs, err := resolveReadPath(t.d, target, guard, a.Path)
@@ -401,6 +410,72 @@ func trimIncompleteUTF8Tail(b []byte) []byte {
 		return b[:i]
 	}
 	return b
+}
+
+func (t *readTool) readBatch(cc *mcp.CallContext, target targetInfo, paths []string, rawMode bool) (*mcp.CallToolResult, error) {
+	cleaned := cleanStringSlice(paths)
+	if len(cleaned) == 0 {
+		return mcp.ToolError("paths 不能为空"), nil
+	}
+	if len(cleaned) > 10 {
+		return mcp.ToolError("paths 单次最多批量读取 10 个文件（收到 %d 个）", len(cleaned)), nil
+	}
+	const batchTotalBudget = 48_000
+	fs := t.d.Cfg.Tools.FS
+	fsys, guard := t.d.fsFor(target)
+
+	var sb strings.Builder
+	fmt.Fprintf(&sb, "%s批量读取 %d 个文件：\n", label(target), len(cleaned))
+	filesMeta := make([]map[string]any, 0, len(cleaned))
+	usedBytes := 0
+
+	for _, p := range cleaned {
+		abs, err := resolveReadPath(t.d, target, guard, p)
+		if err != nil {
+			fmt.Fprintf(&sb, "\n=== %s ===\n⚠️ 路径拒绝：%v\n", p, err)
+			filesMeta = append(filesMeta, map[string]any{"path": p, "error": err.Error()})
+			continue
+		}
+		st, err := fsys.Stat(cc.Ctx, abs)
+		if err != nil || st.IsDir {
+			fmt.Fprintf(&sb, "\n=== %s ===\n⚠️ 无法作为普通文件读取\n", abs)
+			filesMeta = append(filesMeta, map[string]any{"path": abs, "error": "unavailable or directory"})
+			continue
+		}
+		perFileCap := batchTotalBudget - usedBytes
+		if perFileCap < 2048 {
+			fmt.Fprintf(&sb, "\n=== %s ===\n⚠️ 已达本轮 48 KB 批量上下文预算，请单独调用 read(path=%q) 查看\n", abs, abs)
+			filesMeta = append(filesMeta, map[string]any{"path": abs, "skipped_by_budget": true})
+			continue
+		}
+		var data []byte
+		partial := false
+		if st.Size > int64(perFileCap) {
+			data, err = fsys.ReadHead(cc.Ctx, abs, perFileCap)
+			if err == nil {
+				data = trimIncompleteUTF8Tail(data)
+				partial = true
+			}
+		} else {
+			data, err = fsys.ReadFile(cc.Ctx, abs)
+		}
+		if err != nil || isBinary(data) {
+			fmt.Fprintf(&sb, "\n=== %s ===\n⚠️ 读取失败或为二进制/图片文件（图片请用单文件 read）\n", abs)
+			continue
+		}
+		body, meta := formatLinesWithBudget(string(data), 1, fs.DefaultLines, fs.MaxLineChars, rawMode, perFileCap)
+		usedBytes += len(body)
+		fmt.Fprintf(&sb, "\n=== %s（%s，显示第 %v-%v 行） ===\n%s\n", abs, humanBytes(st.Size), meta["start_line"], meta["end_line"], body)
+		if partial || meta["truncated_lines"] == true {
+			fmt.Fprintf(&sb, "…（未完，续读请传 path=%q, offset=%v）\n", abs, meta["next_offset"])
+		}
+		filesMeta = append(filesMeta, map[string]any{"path": abs, "size_bytes": st.Size, "end_line": meta["end_line"]})
+	}
+	resMeta := map[string]any{"files": filesMeta, "count": len(filesMeta)}
+	if target.labeled {
+		resMeta["target"] = target.name
+	}
+	return mcp.Text(strings.TrimRight(sb.String(), "\n")).WithStructured(resMeta), nil
 }
 
 // isBinary 用"含 NUL 字节或大量非法 UTF-8"来判断二进制。

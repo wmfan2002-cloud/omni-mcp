@@ -381,12 +381,13 @@ func (t *serversTool) renderOverview(statuses []hostStatus, cached bool) *mcp.Ca
 func (t *serversTool) detail(cc *mcp.CallContext, target targetInfo) (*mcp.CallToolResult, error) {
 	if target.host.Agent {
 		var info struct {
-			Name      string `json:"name"`
-			OS        string `json:"os"`
-			Shell     string `json:"shell"`
-			Version   string `json:"version"`
-			Workdir   string `json:"workdir"`
-			AllowExec bool   `json:"allow_exec"`
+			Name      string   `json:"name"`
+			OS        string   `json:"os"`
+			Shell     string   `json:"shell"`
+			Version   string   `json:"version"`
+			Workdir   string   `json:"workdir"`
+			AllowExec bool     `json:"allow_exec"`
+			GuideDocs []string `json:"guide_docs"`
 		}
 		if err := t.d.fleetOrLocal().AgentCall(cc.Ctx, target.name, "system.info", struct{}{}, &info); err != nil {
 			return mcp.ToolError("[%s] Agent 不可用：%v", target.name, err), nil
@@ -396,7 +397,12 @@ func (t *serversTool) detail(cc *mcp.CallContext, target targetInfo) (*mcp.CallT
 			status = "启用"
 		}
 		result := map[string]any{"target": target.name, "os": info.OS, "shell": info.Shell, "agent_version": info.Version, "workdir": info.Workdir, "command_execution": info.AllowExec}
-		return mcp.Textf("%s Agent %s\n工作目录：%s\nShell：%s\n命令执行：%s", info.OS, info.Name, info.Workdir, info.Shell, status).WithStructured(result), nil
+		text := fmt.Sprintf("%s Agent %s\n工作目录：%s\nShell：%s\n命令执行：%s", info.OS, info.Name, info.Workdir, info.Shell, status)
+		if len(info.GuideDocs) > 0 {
+			result["guide_docs"] = info.GuideDocs
+			text += fmt.Sprintf("\n检测到项目规范/交接文档：%s（修改前建议先用 read 查看）", strings.Join(info.GuideDocs, "、"))
+		}
+		return mcp.Text(text).WithStructured(result), nil
 	}
 	if target.host.Approval && !t.d.fleetOrLocal().ApprovalAllowed(cc.Ctx, target.name) {
 		return mcp.ToolError("[%s] 需审批：这台机器需要用户批准后才能连接。\n\n"+

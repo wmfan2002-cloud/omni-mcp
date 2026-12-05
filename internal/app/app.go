@@ -32,11 +32,11 @@ import (
 var Version = "dev"
 
 const fleetInstructions = `通过 target 操作多台服务器与桌面 Agent（状态不明先调 servers；【需审批】机器等待用户批准后重试，被拒即停）。
-原则：查实况直接调工具；读同文件多处用 read(ranges=...)；改文件优先用 apply_patch；带 confirm_token 的拦截须经用户同意再重发；长对话交接用 checkpoint。`
+原则：查实况直接调工具；多段/多文件用 read(ranges/paths) 单轮合并；查 Git 状态/提交审查优先用 git_inspect；改文件用 apply_patch；confirm_token 拦截须用户同意再重发；长对话交接用 checkpoint。`
 
-const agentInstructions = `桌面/服务器 Agent 仅开放 --allow-dir 目录（优先用 glob/search/read/apply_patch），开启 --allow-exec 后才可调 shell。`
+const agentInstructions = `桌面/服务器 Agent 仅开放 --allow-dir 目录（glob/search/read/apply_patch/git_inspect 免命令权限直接可用），开启 --allow-exec 后才可调 shell。`
 
-const singleInstructions = `本机基础工具集：先 glob/search 定位、read(支持 ranges 合并多段) 确认，再 apply_patch 修改、shell 验证；敏感拦截须经用户同意再带 confirm_token 重发；长对话交接用 checkpoint。`
+const singleInstructions = `本机基础工具集：先 glob/search/git_inspect 定位、read(ranges/paths) 确认，再 apply_patch 修改、shell 验证；confirm_token 拦截须用户同意再重发；长对话交接用 checkpoint。`
 
 func serverInstructions(f *fleet.Fleet) string {
 	if !f.Enabled() {
