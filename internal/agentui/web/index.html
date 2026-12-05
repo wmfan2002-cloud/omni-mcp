@@ -1230,7 +1230,7 @@
                   <div id="execToggleCard" class="toggle-card">
                     <div>
                       <div class="toggle-title" data-i18n="execToggleTitle">允许 AI 执行终端命令（--allow-exec）</div>
-                      <div id="execDesc" class="toggle-desc">默认关闭：AI 仅可读取和修改你授权的文件夹，无法运行本机命令。</div>
+                      <div id="execDesc" class="toggle-desc">默认关闭：AI 可在授权文件夹内读写、补丁修改与只读 Git 审查（git_inspect），无法运行任意本机命令。</div>
                     </div>
                     <label class="switch" aria-label="允许执行终端命令">
                       <input id="allowExecToggle" type="checkbox" />
@@ -1445,7 +1445,7 @@
                   <div id="gwExecToggleCard" class="toggle-card">
                     <div>
                       <div class="toggle-title" data-i18n="execToggleTitle">允许 AI 执行终端命令（--allow-exec）</div>
-                      <div id="gwExecDesc" class="toggle-desc">默认关闭：AI 仅可读取和修改你授权的文件夹，无法运行本机命令。</div>
+                      <div id="gwExecDesc" class="toggle-desc">默认关闭：AI 可在授权文件夹内读写、补丁修改与只读 Git 审查（git_inspect），无法运行任意本机命令。</div>
                     </div>
                     <label class="switch">
                       <input id="gwAllowExecToggle" type="checkbox" />
@@ -1657,7 +1657,7 @@
         hubHelp: '填你的 VPS Hub 域名（无需加 /mcp，系统自动处理）',
         nameLabel: '本机设备名称',
         execToggleTitle: '允许 AI 执行终端命令（--allow-exec）',
-        execOffDesc: '默认关闭：AI 仅可读取和修改你授权的文件夹，无法运行本机命令。',
+        execOffDesc: '默认关闭：AI 可在授权文件夹内读写、补丁修改与只读 Git 审查（git_inspect），无法运行任意本机命令。',
         execOnDesc: '已开启：AI 可在本机以当前用户身份运行命令（受 Hub 策略护栏约束）。',
         execGuardTitle: '安全提醒：已勾选开启命令执行',
         execGuardBody: '开启后，授权连接的网页 AI 可以以当前系统用户身份运行构建、测试等终端命令（仍受 Hub 策略护栏保护）。保存配置后生效，不需要时可随时关闭。',
@@ -1804,7 +1804,7 @@
         hubHelp: 'Your VPS Hub origin (no /mcp suffix required)',
         nameLabel: 'Device Name',
         execToggleTitle: 'Allow AI to run shell commands (--allow-exec)',
-        execOffDesc: 'Disabled by default: AI can only read/edit authorized folders and cannot run shell commands.',
+        execOffDesc: 'Disabled by default: AI can read, patch, and run read-only Git inspections (git_inspect) in authorized folders, without arbitrary shell access.',
         execOnDesc: 'Enabled: AI may execute local shell commands as current user (guarded by Hub policy).',
         execGuardTitle: 'Safety Notice: Shell Execution Selected',
         execGuardBody: 'Once saved, authorized web AI sessions can run build/test commands as your OS user (still subject to Hub policy guards). Toggle off anytime.',

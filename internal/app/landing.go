@@ -1332,8 +1332,8 @@ var landingTmpl = template.Must(template.New("landing").Parse(`<!doctype html>
         read: {
           cat: "fs",
           catLabel: "文件系统",
-          desc: "分页或多区间合并（ranges）读取指定节点沙箱内的文本文件与图像，支持 head_bytes 安全预览超大文件。",
-          sig: "参数: { target?: string, path: string, ranges?: string[], offset?: number, limit?: number }"
+          desc: "分页、多区间合并（ranges）或单轮批量多文件（paths）读取沙箱文本与图像，支持 32 KB 自动预算与 head_bytes 超大文件预览。",
+          sig: "参数: { target?: string, path?: string, paths?: string[], ranges?: string[], offset?: number, limit?: number }"
         },
         glob: {
           cat: "fs",
