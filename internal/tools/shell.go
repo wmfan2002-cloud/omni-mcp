@@ -55,32 +55,23 @@ func (t *shellTool) DefinitionFor(p mcp.Principal) mcp.ToolDef {
 	return mcp.ToolDef{
 		Name:  "shell",
 		Title: "执行 shell 命令",
-		Description: fmt.Sprintf(`问到机器上的任何实际情况（进程、容器、服务、日志、磁盘、网络、配置内容），
-都用它或 servers 去查，不要凭印象回答。
+		Description: fmt.Sprintf(`在目标机器执行命令并返回退出码、stdout 与 stderr（查真实状态优先调它或 servers）。%s
 
-在目标机器的 shell 中执行命令，返回退出码、stdout 与 stderr。%s
-
-用法要点：
-- 管道、重定向、循环和命令连接符必须符合 target 对应的 shell 语法。
-- 默认工作目录：%s；可用 workdir 指定，相对路径都相对于它。
-- 默认超时 %s，最长 %s；超时会连同子进程一起杀掉。
-	- 长任务（编译、备份、压测）请设 run_in_background=true，然后用 shell_output 拉输出、shell_kill 结束。
-	- stdin 为空时命令的标准输入立即结束，交互式命令会直接失败而不是卡住；需要喂输入就填 stdin。
-	- 默认启用智能降噪（compact="auto"：剥离 ANSI 控制码、合并回车进度条、折叠刷屏通过日志并按 1/3 头 + 2/3 尾控制单轮体积，完整保留所有报错与汇总）；需要未裁剪原文时传 compact="none"（底层上限 %d 字节）。
-
-	%s`,
-			targetDoc, workdirDoc, cfg.DefaultTimeout, cfg.MaxTimeout, cfg.MaxOutputBytes, t.securityGuidance(p)),
+- 默认目录：%s（可用 workdir 指定）；默认超时 %s（上限 %s），长耗时任务设 run_in_background=true 配合 shell_output / shell_kill。
+- stdin 默认立即闭合；默认 compact="auto" 自动降噪截断并将完整原文落盘（可免重跑按需查阅），需原始输出传 compact="none"。
+%s`,
+			targetDoc, workdirDoc, cfg.DefaultTimeout, cfg.MaxTimeout, t.securityGuidance(p)),
 		InputSchema: t.d.schemaWithTargetFor(p, map[string]any{
-			"command":           strProp("要执行的命令；按 target 对应的 shell 语法编写"),
+			"command":           strProp("命令文本（按 target 对应 shell 语法编写）"),
 			"workdir":           strProp("工作目录，默认 " + workdirDoc),
 			"timeout_ms":        intProp("超时毫秒数，默认 "+cfg.DefaultTimeout.String(), 100, int(cfg.MaxTimeout.Milliseconds())),
-			"stdin":             strProp("写入命令标准输入的内容"),
-			"env":               map[string]any{"type": "object", "description": "追加给命令进程的环境变量", "additionalProperties": map[string]any{"type": "string"}},
-			"run_in_background": boolProp("丢到后台运行，立即返回进程 id"),
-			"label":             strProp("后台任务的备注名，便于在 shell_list 里辨认"),
-			"confirm_token":     strProp("二次确认令牌：仅当上一次调用因高风险被拦下时填入"),
-			"compact":           enumProp("输出降噪级别：auto（默认，清理控制符并折叠刷屏噪音）| aggressive（激进精简）| none（保留原始输出）", CompactAuto, CompactAggressive, CompactNone),
-			"max_output_chars":  intProp("单次返回输出的最大字节预算（可选，超出按 1/3 头 + 2/3 尾保留）", 512, cfg.MaxOutputBytes),
+			"stdin":             strProp("标准输入内容"),
+			"env":               map[string]any{"type": "object", "description": "附加环境变量", "additionalProperties": map[string]any{"type": "string"}},
+			"run_in_background": boolProp("后台运行并返回 process_id"),
+			"label":             strProp("后台任务备注名"),
+			"confirm_token":     strProp("高风险操作二次确认令牌"),
+			"compact":           enumProp("降噪模式：auto（默认）| aggressive | none", CompactAuto, CompactAggressive, CompactNone),
+			"max_output_chars":  intProp("单次返回最大字节预算（超出保留 1/3 头 + 2/3 尾）", 512, cfg.MaxOutputBytes),
 		}, "command"),
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "执行 shell 命令",
@@ -99,7 +90,7 @@ func (t *shellTool) shellGuidance(p mcp.Principal) string {
 	for _, host := range hosts {
 		switch {
 		case host.Agent && (host.Windows || host.OS == "windows"):
-			lines = append(lines, fmt.Sprintf("target=%s 使用 PowerShell；Agent 优先启动 pwsh.exe，未安装时使用 powershell.exe。请写 Windows PowerShell 5.1 兼容语法，用分号连接多条命令，不要使用 && 或 ||。Hub 的危险命令策略按 POSIX/Bash 语法分析，不是 PowerShell 的安全边界。", host.Name))
+			lines = append(lines, fmt.Sprintf("target=%s 使用 PowerShell（优先 pwsh.exe，回退 Windows PowerShell 5.1；多命令用分号，不要使用 && 或 ||）。", host.Name))
 		case host.Agent:
 			lines = append(lines, fmt.Sprintf("target=%s 使用 Bash（缺少 bash 时使用 sh），请写 POSIX shell 兼容语法。", host.Name))
 		case host.Local:
@@ -121,18 +112,13 @@ func (t *shellTool) securityGuidance(p mcp.Principal) string {
 			hasOtherTarget = true
 		}
 	}
-	posix := `安全策略：普通操作（rm 单个文件、git、包管理、systemctl 状态查询等）直接执行。
-少数破坏性操作会被拦下：
-- 直接拒绝：rm -rf /、格式化磁盘、写块设备、fork bomb 之类没有正当用途的命令。
-- 需要确认：rm -rf *、清空防火墙、重启机器、curl | bash、读取私钥等。这时会返回一个
-  confirm_token，确认这确实是你要做的事之后，带着同一条命令和该 token 再调用一次即可执行。
-  token 一次性、限时，且只对签发它的那条命令和目标机器有效。`
+	posix := `安全策略：高危破坏命令直接拒绝；敏感操作返回一次性 confirm_token，须先征得用户同意再用相同参数带 token 重调。`
 	if !hasWindowsAgent {
 		return posix
 	}
-	windows := "安全边界：Windows Agent 默认关闭命令执行，显式使用 --allow-exec 才会执行；授权范围是运行 Agent 的 Windows 用户完整权限。Hub 的 Bash 危险命令策略不解析 PowerShell 语义，请只对可信客户端开放。"
+	windows := "Windows Agent 需开启 --allow-exec 才可执行命令（等同本地登录用户权限）。"
 	if hasOtherTarget {
-		return posix + "\n\n" + windows
+		return posix + "\n" + windows
 	}
 	return windows
 }
@@ -312,6 +298,17 @@ func (t *shellTool) runForeground(cc *mcp.CallContext, a shellArgs, target targe
 	if notice := formatCompactNotice(combinedStats); notice != "" {
 		sb.WriteString("\n" + notice)
 	}
+	var savedLogID, savedLogPath string
+	if combinedStats.Compacted || res.Truncated {
+		if id, p, saveErr := saveRawShellLog(t.d.Cfg.Server.DataDir, target.name, a.Command, workdir, res.ExitCode, res.Stdout, res.Stderr); saveErr == nil {
+			savedLogID, savedLogPath = id, p
+			if !t.d.fleetEnabled() || t.d.localUsableFor(cc.Principal) {
+				fmt.Fprintf(&sb, "\n📄 完整原始日志已落盘：%s（可用 read 分页查看或 shell_output(process_id=%q) 按行读取，无需重跑命令）", savedLogPath, savedLogID)
+			} else {
+				fmt.Fprintf(&sb, "\n📄 完整原始日志已缓存：可用 shell_output(process_id=%q, offset_line=1, limit_lines=200) 免重跑查看原文", savedLogID)
+			}
+		}
+	}
 	sb.WriteString("\n\n")
 	sb.WriteString(section("stdout", stdoutText))
 	if strings.TrimSpace(stderrText) != "" {
@@ -331,6 +328,12 @@ func (t *shellTool) runForeground(cc *mcp.CallContext, a shellArgs, target targe
 		meta["raw_bytes"] = combinedStats.RawBytes
 		meta["returned_bytes"] = combinedStats.ReturnedBytes
 		meta["saved_percent"] = combinedStats.SavedPercent
+	}
+	if savedLogID != "" {
+		meta["log_id"] = savedLogID
+		if !t.d.fleetEnabled() || t.d.localUsableFor(cc.Principal) {
+			meta["log_path"] = savedLogPath
+		}
 	}
 	if target.labeled {
 		meta["target"] = target.name

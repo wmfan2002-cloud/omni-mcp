@@ -379,7 +379,7 @@ func Default() *Config {
 			FS: FSCfg{
 				MaxReadBytes:        4 << 20,
 				MaxLineChars:        2000,
-				DefaultLines:        2000,
+				DefaultLines:        400,
 				MaxWriteBytes:       8 << 20,
 				MaxImageBytes:       1536 << 10,
 				MaxImageSourceBytes: 32 << 20,

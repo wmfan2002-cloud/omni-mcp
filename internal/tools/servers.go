@@ -94,12 +94,7 @@ func (t *serversTool) Definition() mcp.ToolDef {
 }
 
 func (t *serversTool) DefinitionFor(p mcp.Principal) mcp.ToolDef {
-	desc := `查看服务器状态。只读，可以随便调。
-
-不带 target：并行探测全部机器，给在线状态、负载、内存和根分区占用，结果缓存 30 秒。
-带 target：返回这一台的详细快照（内存、磁盘、容器、失败的 systemd 单元）。
-
-用户问服务器怎么样、哪台有问题，或者你不确定该去哪台时，先调它。`
+	desc := `只读查看各节点在线状态、负载、内存、磁盘与注册工作区（省略 target 探测全部并缓存 30s；指定 target 查看单机快照）。不确定机器状态时先调它。`
 	return mcp.ToolDef{
 		Name:        "servers",
 		Title:       "查看服务器状态",

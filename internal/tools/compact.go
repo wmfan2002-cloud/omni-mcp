@@ -2,9 +2,15 @@ package tools
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"omni-mcp/internal/idgen"
 )
 
 const (
@@ -323,4 +329,103 @@ func formatCompactNotice(st CompactStats) string {
 		return ""
 	}
 	return "✨ 输出已智能降噪：" + strings.Join(parts, "，")
+}
+
+const (
+	maxSavedShellLogs = 64
+	shellLogTTL       = 6 * time.Hour
+)
+
+// saveRawShellLog 在命令输出发生折叠或截断时将原始完整输出落盘，返回 log_id 与绝对路径。
+func saveRawShellLog(dataDir, targetName, command, workdir string, exitCode int, stdout, stderr string) (string, string, error) {
+	base := strings.TrimSpace(dataDir)
+	if base == "" {
+		base = os.TempDir()
+	}
+	dir := filepath.Join(base, "shell-logs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", "", err
+	}
+	logID := idgen.New("log")
+	fullPath := filepath.Join(dir, logID+".log")
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "# omni-mcp raw shell log (%s)\n# target: %s | exit_code: %d | workdir: %s | time: %s\n# command: %s\n\n",
+		logID, targetName, exitCode, workdir, time.Now().UTC().Format(time.RFC3339), strings.ReplaceAll(command, "\n", " "))
+	b.WriteString("--- stdout ---\n")
+	b.WriteString(stdout)
+	if !strings.HasSuffix(stdout, "\n") {
+		b.WriteString("\n")
+	}
+	if strings.TrimSpace(stderr) != "" {
+		b.WriteString("\n--- stderr ---\n")
+		b.WriteString(stderr)
+		if !strings.HasSuffix(stderr, "\n") {
+			b.WriteString("\n")
+		}
+	}
+	if err := atomicWrite(fullPath, []byte(b.String()), 0o600); err != nil {
+		return "", "", err
+	}
+	pruneOldShellLogs(dir)
+	return logID, fullPath, nil
+}
+
+func readSavedShellLog(dataDir, logID string) (string, string, error) {
+	clean := strings.TrimSpace(logID)
+	if !strings.HasPrefix(clean, "log_") || strings.ContainsAny(clean, `/\..`) {
+		return "", "", fmt.Errorf("非法的日志 ID %q", logID)
+	}
+	base := strings.TrimSpace(dataDir)
+	if base == "" {
+		base = os.TempDir()
+	}
+	fullPath := filepath.Join(base, "shell-logs", clean+".log")
+	raw, err := os.ReadFile(fullPath)
+	if err != nil {
+		return "", "", err
+	}
+	return string(raw), fullPath, nil
+}
+
+func pruneOldShellLogs(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type item struct {
+		name  string
+		mtime time.Time
+	}
+	cutoff := time.Now().Add(-shellLogTTL)
+	var kept []item
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".log") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+			continue
+		}
+		kept = append(kept, item{name: e.Name(), mtime: info.ModTime()})
+	}
+	if len(kept) <= maxSavedShellLogs {
+		return
+	}
+	slices.SortFunc(kept, func(a, b item) int {
+		if a.mtime.Equal(b.mtime) {
+			return strings.Compare(a.name, b.name)
+		}
+		if b.mtime.After(a.mtime) {
+			return 1
+		}
+		return -1
+	})
+	for _, old := range kept[maxSavedShellLogs:] {
+		_ = os.Remove(filepath.Join(dir, old.name))
+	}
 }

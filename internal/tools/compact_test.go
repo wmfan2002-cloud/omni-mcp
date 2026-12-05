@@ -77,3 +77,28 @@ func TestCompactAsymmetricHeadTailPreservesUTF8AndTailBias(t *testing.T) {
 		t.Fatalf("expected both header and tail summary preserved:\n%s", out)
 	}
 }
+
+func TestShellSpillsFullRawLogToDiskOnCompaction(t *testing.T) {
+	d, _ := newTestDeps(t)
+	sh := &shellTool{d: d}
+	cmd := `for i in $(seq 1 80); do printf "=== RUN   TestUnit%03d\n--- PASS: TestUnit%03d (0.01s)\n" "$i" "$i"; done; echo "FINAL_LINE_OK"`
+	out, isErr := call(t, sh, map[string]any{"command": cmd})
+	if isErr {
+		t.Fatalf("shell command failed: %s", out)
+	}
+	if !strings.Contains(out, "完整原始日志已落盘") || !strings.Contains(out, "log_") {
+		t.Fatalf("expected spilled raw log path & log_id in output:\n%s", out)
+	}
+	idx := strings.Index(out, "log_")
+	rest := out[idx:]
+	end := strings.IndexAny(rest, "\".) \n")
+	logID := rest[:end]
+	paged, isErr := call(t, &shellOutputTool{d: d}, map[string]any{
+		"process_id":  logID,
+		"offset_line": 10,
+		"limit_lines": 15,
+	})
+	if isErr || !strings.Contains(paged, "TestUnit") {
+		t.Fatalf("expected paged read from spilled log %q, got isErr=%v:\n%s", logID, isErr, paged)
+	}
+}

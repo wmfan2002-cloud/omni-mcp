@@ -31,36 +31,12 @@ import (
 // Version 由构建时通过 -ldflags 注入。
 var Version = "dev"
 
-const fleetInstructions = `你连着用户的一组服务器，机器列表见各工具的 target 参数，实时状态用 servers 查。
+const fleetInstructions = `通过 target 操作多台服务器与桌面 Agent（状态不明先调 servers；【需审批】机器等待用户批准后重试，被拒即停）。
+原则：查实况直接调工具；读同文件多处用 read(ranges=...)；改文件优先用 apply_patch；带 confirm_token 的拦截须经用户同意再重发；长对话交接用 checkpoint。`
 
-用户问到任何机器的状态、服务、日志、配置、网络、磁盘时：先调工具拿到真实数据再回答，
-不要只给命令让用户自己去跑。不知道在哪台机器上：先调 servers。
+const agentInstructions = `桌面/服务器 Agent 仅开放 --allow-dir 目录（优先用 glob/search/read/apply_patch），开启 --allow-exec 后才可调 shell。`
 
-标了【需审批】的机器，第一次连接会给用户手机发授权申请并等待；超时就告诉用户去批准，批准后原样重试。
-用户拒绝了就停下来问用户，不要换办法绕过。
-
-危险命令会被拦下并返回 confirm_token：先向用户说明后果，用户同意后再带上 token 重发。
-
-改文件优先用 apply_patch；读同一文件多处代码优先用 read 的 ranges 一次合并读取；长对话换窗或换号前可用 checkpoint 保存与恢复进度。`
-
-const agentInstructions = `Windows、Linux 与 macOS Agent 会在运行 omni-mcp agent 后通过 HTTPS 主动接入，不需要开放设备入站端口或配置公网 IP。设备出现在 target 和 servers 列表里。
-
-先用 read、glob 和 search 检查 Agent 通过 --allow-dir 注册的工作区。shell 命令执行需要 Agent 使用 --allow-exec 启动；执行权限等同于启动该 Agent 的本地用户。`
-
-const singleInstructions = `这是 Hub 所在机器上的基础工具集，你可以用它直接操作这台机器。
-
-工具分工：
-- shell：按目标操作系统的 shell 语法执行命令。长任务用 run_in_background=true，再配合 shell_output / shell_kill。
-- read / apply_patch：读文件和改文件。read 默认带行号，apply_patch 靠上下文定位。
-- search：按内容搜正则。glob：按文件名模式找文件。
-
-	建议的工作方式：先用 glob / search 摸清情况，用 read 确认要改的内容，
-	再用 apply_patch 落改动，最后用 shell 跑测试或重启服务验证。
-	读同一文件多个位置时优先传 read(ranges=...) 合并读取；跨会话或换号交接时用 checkpoint 保存和恢复进度。
-
-关于安全拦截：绝大多数命令直接执行。少数破坏性操作会被拦下并返回 confirm_token，
-这时应当先向用户说明这条命令会做什么、有什么后果，得到同意后再带 token 重发。
-不要在用户没表态的情况下自己确认。`
+const singleInstructions = `本机基础工具集：先 glob/search 定位、read(支持 ranges 合并多段) 确认，再 apply_patch 修改、shell 验证；敏感拦截须经用户同意再带 confirm_token 重发；长对话交接用 checkpoint。`
 
 func serverInstructions(f *fleet.Fleet) string {
 	if !f.Enabled() {

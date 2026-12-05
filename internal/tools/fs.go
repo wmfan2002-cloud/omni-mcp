@@ -14,6 +14,8 @@ import (
 	"omni-mcp/internal/mcp"
 )
 
+const defaultAutoReadBytes = 32_000
+
 // ---------- read ----------
 
 type readTool struct {
@@ -43,14 +45,14 @@ func (t *readTool) DefinitionFor(p mcp.Principal) mcp.ToolDef {
 	fs := t.d.Cfg.Tools.FS
 	remoteDoc := ""
 	if t.d.fleetEnabled() {
-		remoteDoc = "\n- 远端图片同样直接返回图像；读不到时先用 shell 确认路径和权限。"
+		remoteDoc = "远端图片同样直接返回。"
 	}
 	props := map[string]any{
-		"path":       strProp("文件路径，绝对或相对（相对于默认工作目录）"),
-		"offset":     intProp("起始行号，从 1 开始", 1, 0),
-		"limit":      intProp("最多读取多少行", 1, 0),
-		"ranges":     arrProp("一次读取多个不连续行区间（如 [\"10-35\", \"120-160\"]），重叠区间自动合并，省去多次调用", map[string]any{"type": "string"}),
-		"head_bytes": intProp("仅读取文件开头前 N 字节（适合预览超大日志或数据文件）", 1, fs.MaxReadBytes),
+		"path":       strProp("文件路径（绝对或相对工作目录）"),
+		"offset":     intProp("起始行号（从 1 开始）", 1, 0),
+		"limit":      intProp("读取行数上限", 1, 0),
+		"ranges":     arrProp("合并读取多段行区间，如 [\"10-35\",\"120-160\"]", map[string]any{"type": "string"}),
+		"head_bytes": intProp("仅预览文件前 N 字节（适合超大文件）", 1, fs.MaxReadBytes),
 		"raw":        boolProp("不输出行号"),
 	}
 	urlDoc := ""
@@ -65,16 +67,9 @@ func (t *readTool) DefinitionFor(p mcp.Principal) mcp.ToolDef {
 	return mcp.ToolDef{
 		Name:  "read",
 		Title: "读取文件",
-		Description: fmt.Sprintf(`读取文件内容，默认带行号输出（形如 "  12\t代码"），便于随后用 apply_patch 精确改动。
-
-	- 默认从第 1 行起最多 %d 行；需要查看同一文件多处代码时优先传 ranges（如 ["10-35", "120-160"]）一次读齐，大文件可用 offset/limit 或 head_bytes 分段预览。
-	- 单行超过 %d 字符会被截断。
-- raw=true 时不加行号，适合需要原样内容的场景。
-- 图片（png/jpg/gif/webp/bmp）会以图像形式返回；长边超过 %d 像素或处理后超过 %s 时自动缩小并转成 JPEG。%s%s
-- 服务端启用视觉描述时，图片后还会附一段文字说明。
-- 其他二进制文件会被拒绝，请改用 shell 里的 xxd/file。
-- 少数凭据类文件（私钥、云凭据等）被策略禁止读取，会返回明确错误。`,
-			fs.DefaultLines, fs.MaxLineChars, fs.ImageMaxEdge, humanBytes(int64(fs.MaxImageBytes)), remoteDoc, urlDoc),
+		Description: fmt.Sprintf(`读取文本文件（默认带行号，默认最多 %d 行 / 32 KB 自动分页）或图片（超 %dpx / %s 自动缩放转 JPEG）。%s%s
+- 读同文件多处优先传 ranges 一次合并读取；大文件用 offset/limit 或 head_bytes 分段读；其他二进制与私钥凭据文件拒绝读取。`,
+			fs.DefaultLines, fs.ImageMaxEdge, humanBytes(int64(fs.MaxImageBytes)), remoteDoc, urlDoc),
 		InputSchema: t.d.schemaWithTargetFor(p, props, "path"),
 		Annotations: &mcp.ToolAnnotations{
 			ReadOnlyHint:    mcp.Ptr(true),
@@ -195,11 +190,13 @@ func (t *readTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.CallTool
 		offset = 1
 	}
 	limit := a.Limit
+	byteBudget := 0
 	if limit <= 0 {
 		limit = fs.DefaultLines
+		byteBudget = defaultAutoReadBytes
 	}
 
-	text, meta := formatLines(string(data), offset, limit, fs.MaxLineChars, a.Raw)
+	text, meta := formatLinesWithBudget(string(data), offset, limit, fs.MaxLineChars, a.Raw, byteBudget)
 	meta["path"] = abs
 	meta["size_bytes"] = st.Size
 	if target.labeled {
@@ -214,8 +211,8 @@ func (t *readTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.CallTool
 			humanBytes(int64(partialBytes)), humanBytes(st.Size))
 	}
 	if meta["truncated_lines"] == true {
-		fmt.Fprintf(&header, "\n显示第 %v-%v 行；还有内容未显示，可继续用 offset=%v 读取",
-			meta["start_line"], meta["end_line"], meta["next_offset"])
+		fmt.Fprintf(&header, "\n显示第 %v-%v 行；还有内容未显示，可继续传 offset=%v 或 ranges=[\"%v-%v\"] 分页读取",
+			meta["start_line"], meta["end_line"], meta["next_offset"], meta["next_offset"], minInt(meta["total_lines"].(int), meta["next_offset"].(int)+limit-1))
 	}
 	if a.ImageURL {
 		header.WriteString("\n注意：image_url 只对图片生效，本次已忽略")
@@ -225,6 +222,11 @@ func (t *readTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.CallTool
 
 // formatLines 按行切片并可选加行号。
 func formatLines(content string, offset, limit, maxLineChars int, raw bool) (string, map[string]any) {
+	return formatLinesWithBudget(content, offset, limit, maxLineChars, raw, 0)
+}
+
+// formatLinesWithBudget 按行切片并支持未显式指定 limit 时的单次字节预算自动分页。
+func formatLinesWithBudget(content string, offset, limit, maxLineChars int, raw bool, maxBytes int) (string, map[string]any) {
 	lines := strings.Split(content, "\n")
 	// 末尾换行会产生一个空元素，不算作一行。
 	if n := len(lines); n > 0 && lines[n-1] == "" {
@@ -242,29 +244,44 @@ func formatLines(content string, offset, limit, maxLineChars int, raw bool) (str
 	selected := lines[start:end]
 
 	var sb strings.Builder
+	renderedCount := 0
 	for i, ln := range selected {
 		if maxLineChars > 0 && len(ln) > maxLineChars {
 			origLen := len(ln)
 			ln = truncate(ln, maxLineChars) + fmt.Sprintf("[本行共 %d 字符，已截断]", origLen)
 		}
+		var formatted string
 		if raw {
-			sb.WriteString(ln)
+			formatted = ln
 		} else {
-			fmt.Fprintf(&sb, "%6d\t%s", start+i+1, ln)
+			formatted = fmt.Sprintf("%6d\t%s", start+i+1, ln)
 		}
+		if maxBytes > 0 && renderedCount > 0 && sb.Len()+len(formatted)+1 > maxBytes {
+			break
+		}
+		sb.WriteString(formatted)
 		sb.WriteString("\n")
+		renderedCount++
 	}
+	actualEnd := start + renderedCount
 	meta := map[string]any{
 		"total_lines":     total,
 		"start_line":      start + 1,
-		"end_line":        end,
-		"truncated_lines": end < total,
-		"next_offset":     end + 1,
+		"end_line":        actualEnd,
+		"truncated_lines": actualEnd < total,
+		"next_offset":     actualEnd + 1,
 	}
 	if total == 0 {
 		return "(空文件)", meta
 	}
 	return strings.TrimRight(sb.String(), "\n"), meta
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 type lineRange struct {

@@ -76,29 +76,28 @@ func (t *shellListTool) Call(cc *mcp.CallContext, _ json.RawMessage) (*mcp.CallT
 type shellOutputTool struct{ d *Deps }
 
 type shellOutputArgs struct {
-	ProcessID string `json:"process_id"`
-	OnlyNew   bool   `json:"only_new"`
-	TailLines int    `json:"tail_lines"`
-	WaitMS    int    `json:"wait_ms"`
-	Compact   string `json:"compact"`
+	ProcessID  string `json:"process_id"`
+	OnlyNew    bool   `json:"only_new"`
+	TailLines  int    `json:"tail_lines"`
+	OffsetLine int    `json:"offset_line"`
+	LimitLines int    `json:"limit_lines"`
+	WaitMS     int    `json:"wait_ms"`
+	Compact    string `json:"compact"`
 }
 
 func (t *shellOutputTool) Definition() mcp.ToolDef {
 	return mcp.ToolDef{
-		Name:  "shell_output",
-		Title: "读取后台任务输出",
-		Description: `读取后台进程（shell 的 run_in_background）已捕获的 stdout+stderr。
-
-	- only_new=true 只返回上一次带 only_new 的读取之后新增的部分，适合轮询长任务。
-	- tail_lines 只看最后 N 行。
-	- wait_ms 可以先等一会儿再读（最长 60000 毫秒），省得空轮询。
-	- 默认开启 compact="auto" 剥离 ANSI 控制码与刷屏噪音；需原始输出可传 compact="none"。`,
+		Name:        "shell_output",
+		Title:       "读取后台任务输出",
+		Description: `读取后台进程输出（process_id="proc_..."）或已落盘的前台完整日志（process_id="log_..."）。支持 only_new 增量轮询、wait_ms 等待、offset_line/limit_lines 按行分页与 compact 降噪。`,
 		InputSchema: schema(map[string]any{
-			"process_id": strProp("shell 返回的后台进程 id"),
-			"only_new":   boolProp("只返回自上一次带 only_new 的读取以来的新增输出"),
-			"tail_lines": intProp("只返回最后 N 行", 1, 10000),
-			"wait_ms":    intProp("读取前先等待的毫秒数（进程结束会提前返回）", 0, 60000),
-			"compact":    enumProp("输出降噪级别：auto（默认）| aggressive | none", CompactAuto, CompactAggressive, CompactNone),
+			"process_id":  strProp("后台进程 id（proc_...）或落盘日志 id（log_...）"),
+			"only_new":    boolProp("仅返回上次读取后的新增输出"),
+			"tail_lines":  intProp("仅返回最后 N 行", 1, 10000),
+			"offset_line": intProp("按行分页起始行号（从 1 开始，读 log_... 时常用）", 1, 0),
+			"limit_lines": intProp("按行分页最多返回行数", 1, 5000),
+			"wait_ms":     intProp("读取前等待毫秒数（上限 60000）", 0, 60000),
+			"compact":     enumProp("降噪模式：auto（默认）| aggressive | none", CompactAuto, CompactAggressive, CompactNone),
 		}, "process_id"),
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: mcp.Ptr(true)},
 	}
@@ -112,6 +111,33 @@ func (t *shellOutputTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.C
 	compactMode, err := normalizeCompactMode(a.Compact)
 	if err != nil {
 		return mcp.ToolError("%s", err.Error()), nil
+	}
+	if strings.HasPrefix(strings.TrimSpace(a.ProcessID), "log_") {
+		content, fullPath, err := readSavedShellLog(t.d.Cfg.Server.DataDir, a.ProcessID)
+		if err != nil {
+			return mcp.ToolError("读取落盘日志 %s 失败: %v", a.ProcessID, err), nil
+		}
+		if a.TailLines > 0 {
+			content = tailLines(content, a.TailLines)
+		}
+		offset := a.OffsetLine
+		if offset <= 0 {
+			offset = 1
+		}
+		limit := a.LimitLines
+		if limit <= 0 {
+			limit = 300
+		}
+		paged, meta := formatLinesWithBudget(content, offset, limit, t.d.Cfg.Tools.FS.MaxLineChars, false, defaultAutoReadBytes)
+		meta["log_id"] = strings.TrimSpace(a.ProcessID)
+		if !t.d.fleetEnabled() || t.d.localUsableFor(cc.Principal) {
+			meta["log_path"] = fullPath
+		}
+		header := fmt.Sprintf("落盘日志 %s（共 %v 行，当前显示第 %v-%v 行）", a.ProcessID, meta["total_lines"], meta["start_line"], meta["end_line"])
+		if meta["truncated_lines"] == true {
+			header += fmt.Sprintf("；继续查看请传 offset_line=%v", meta["next_offset"])
+		}
+		return mcp.Text(header + "\n\n" + paged).WithStructured(meta), nil
 	}
 	p, ok := t.d.Procs.Get(a.ProcessID)
 	if !ok {

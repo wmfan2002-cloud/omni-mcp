@@ -60,4 +60,23 @@ func TestCheckpointSaveLoadListDeleteAndBudgetGate(t *testing.T) {
 	if isErr || !strings.Contains(deleted, "已删除") {
 		t.Fatalf("delete failed: isErr=%v out=%s", isErr, deleted)
 	}
+
+	// 5. workspace_path 支持同步读写项目本地目录交接 Markdown 文件
+	wsOut, isErr := call(t, cp, map[string]any{
+		"action":         "save",
+		"key":            "ws-sync",
+		"workspace_path": ".omni-checkpoint.md",
+		"goal":           "验证本地项目交接笔记同步",
+		"next_steps":     "直接从项目目录恢复上下文",
+	})
+	if isErr || !strings.Contains(wsOut, ".omni-checkpoint.md") {
+		t.Fatalf("workspace_path sync save failed: isErr=%v out=%s", isErr, wsOut)
+	}
+	wsLoaded, isErr := call(t, cp, map[string]any{
+		"action":         "load",
+		"workspace_path": ".omni-checkpoint.md",
+	})
+	if isErr || !strings.Contains(wsLoaded, "验证本地项目交接笔记同步") {
+		t.Fatalf("workspace_path load failed: isErr=%v out=%s", isErr, wsLoaded)
+	}
 }

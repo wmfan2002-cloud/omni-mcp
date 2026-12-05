@@ -29,40 +29,25 @@ func (t *applyPatchTool) Definition() mcp.ToolDef {
 func (t *applyPatchTool) DefinitionFor(p mcp.Principal) mcp.ToolDef {
 	targetDoc := ""
 	if t.d.fleetEnabled() {
-		targetDoc = "\n- 远端文件同样先全部取回、在本地算完补丁，全部通过后才逐个写回；" +
-			"写回是原地覆盖，inode 不变。"
+		targetDoc = "远端同样先预演校验再原地写回。"
 	}
 	return mcp.ToolDef{
 		Name:  "apply_patch",
 		Title: "按补丁修改文件",
-		Description: `用补丁信封精确修改文件，是改动已有文件的首选方式（比 write 安全：只动指定位置，不会覆盖没读过的内容）。
-
-补丁格式（不带行号，靠上下文定位）：
-
+		Description: `按无行号上下文补丁新建、修改、重命名或删除单个/多个文件（全通过才落盘）。` + targetDoc + `
+格式示例：
 *** Begin Patch
-*** Update File: internal/app/server.go
-@@ func (s *Server) Start(
- 	s.log.Info("starting")
--	return http.ListenAndServe(addr, s.mux)
-+	return s.srv.ListenAndServe()
-*** Add File: docs/notes.md
-+# 备注
-+第二行
-*** Delete File: legacy/old.go
-*** End Patch
-
-规则：
-- 每行前缀：空格=上下文（保持不变）、"-"=删除、"+"=新增。上下文行必须与文件里现有内容一字不差（含缩进）。
-- 新建较大文件可用 "*** Create File: 路径"（免每行 "+" 前缀，原样写入）；仅允许目标文件不存在时写入，避免误覆盖。
-- @@ 后面可以跟一段就近的代码（如函数签名）帮助定位，也可以留空。
-- 一个 Update File 段落里可以有多个 @@ 块；一个补丁里可以同时改多个文件。
-- 需要重命名：在 Update File 下一行写 *** Move to: 新路径。
-- 改动前建议先 read 目标区域，确保上下文抄得准确。
-- dry_run=true 只校验补丁能不能套上，不实际写盘。
-- 全部文件要么一起成功、要么一起不动：任何一个文件套不上，整个补丁都不会落盘。` + targetDoc,
+*** Update File: path/file.go
+@@ func Start(
+ 保持行（空格前缀，缩进须一致）
+-删除行
++新增行
+*** Create File: path/new.go
+原样全文（无需 + 前缀；也可用 *** Add File: 带 + 前缀，或 *** Delete File: 删除）
+*** End Patch`,
 		InputSchema: t.d.schemaWithTargetFor(p, map[string]any{
-			"patch":   strProp("完整的补丁文本，包含 *** Begin Patch / *** End Patch"),
-			"dry_run": boolProp("只校验不写入"),
+			"patch":   strProp("包含 *** Begin Patch ... *** End Patch 的补丁全文"),
+			"dry_run": boolProp("仅校验不写盘"),
 		}, "patch"),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: mcp.Ptr(true)},
 	}
@@ -218,7 +203,7 @@ func (t *applyPatchTool) plan(cc *mcp.CallContext, target targetInfo, fsys fleet
 
 	case kindUpdate:
 		if !p.existing {
-			return nil, fmt.Errorf("%s 不存在。新建文件请用 Add File 段落", abs)
+			return nil, fmt.Errorf("%s 不存在。新建文件请用 Add File 或 Create File 段落；若文件名记错请先调 glob 查找", abs)
 		}
 		if int64(t.d.Cfg.Tools.FS.MaxReadBytes) < st.Size {
 			return nil, fmt.Errorf("%s 有 %s，超过 apply_patch 能处理的上限 %s",

@@ -26,15 +26,17 @@ var validCheckpointKeyRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$
 type checkpointTool struct{ d *Deps }
 
 type checkpointArgs struct {
-	Action    string   `json:"action"`
-	Key       string   `json:"key"`
-	Project   string   `json:"project"`
-	Goal      string   `json:"goal"`
-	Done      string   `json:"done"`
-	Decisions string   `json:"decisions"`
-	NextSteps string   `json:"next_steps"`
-	Files     []string `json:"files"`
-	Summary   string   `json:"summary"`
+	Action        string   `json:"action"`
+	Key           string   `json:"key"`
+	Target        string   `json:"target"`
+	WorkspacePath string   `json:"workspace_path"`
+	Project       string   `json:"project"`
+	Goal          string   `json:"goal"`
+	Done          string   `json:"done"`
+	Decisions     string   `json:"decisions"`
+	NextSteps     string   `json:"next_steps"`
+	Files         []string `json:"files"`
+	Summary       string   `json:"summary"`
 }
 
 type checkpointRecord struct {
@@ -52,24 +54,25 @@ type checkpointRecord struct {
 }
 
 func (t *checkpointTool) Definition() mcp.ToolDef {
-	return mcp.ToolDef{
-		Name:  "checkpoint",
-		Title: "任务进度检查点与跨会话交接",
-		Description: `保存或恢复结构化任务检查点（用于长对话压缩重开、网页账号额度耗尽换号接力或跨客户端无缝续做）。
+	return t.DefinitionFor(mcp.Principal{})
+}
 
-- action="save"：保存当前进度检查点（默认 key="latest"，严格限制 16 KB 上下文预算：只写结论、关键路径、避坑决定与下一步，禁止粘贴大段源码或原始日志）。
-- action="load"：读取检查点恢复上下文（省略 key 时自动加载最近更新的一份）。
-- action="list" / "delete"：列出或删除已保存的检查点。`,
-		InputSchema: schema(map[string]any{
-			"action":     enumProp("操作：save | load | list | delete", "save", "load", "list", "delete"),
-			"key":        strProp("检查点标识（字母数字与 ._-，如 omni-refactor；save 默认 latest，load 留空取最新）"),
-			"project":    strProp("关联机器与项目目录（如 local:/home/user/app 或 office-pc:D:\\Projects\\App）"),
-			"goal":       strProp("当前任务核心目标与用户约束（save 时建议填写）"),
-			"done":       strProp("已完成事项与测试验证结论"),
-			"decisions":  strProp("关键设计决定、已排除的错误方案与注意事项"),
-			"next_steps": strProp("未完成事项与接手后的第一步行动"),
-			"files":      arrProp("关键文件路径列表", map[string]any{"type": "string"}),
-			"summary":    strProp("补充说明或自由格式精简交接摘要"),
+func (t *checkpointTool) DefinitionFor(p mcp.Principal) mcp.ToolDef {
+	return mcp.ToolDef{
+		Name:        "checkpoint",
+		Title:       "任务进度检查点与跨会话交接",
+		Description: `读写 16 KB 省流预算内的结构化任务交接笔记（长对话重开、换号接力或跨客户端续做）。支持 Hub 存储与可选 workspace_path 同步写入目标项目目录。`,
+		InputSchema: t.d.schemaWithTargetFor(p, map[string]any{
+			"action":         enumProp("save | load | list | delete", "save", "load", "list", "delete"),
+			"key":            strProp("标识名（save 默认 latest，load 留空取最新）"),
+			"workspace_path": strProp("可选：同步读写目标项目内的交接 Markdown 文件路径（如 .omni-checkpoint.md）"),
+			"project":        strProp("项目说明"),
+			"goal":           strProp("当前目标与约束"),
+			"done":           strProp("已完成与验证结果"),
+			"decisions":      strProp("关键决定与已排除方案"),
+			"next_steps":     strProp("未完成事项与下一步"),
+			"files":          arrProp("关键文件路径列表", map[string]any{"type": "string"}),
+			"summary":        strProp("补充精简摘要"),
 		}, "action"),
 		Annotations: &mcp.ToolAnnotations{
 			Title:           "任务检查点与交接",
@@ -109,9 +112,9 @@ func (t *checkpointTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.Ca
 
 	switch strings.ToLower(strings.TrimSpace(a.Action)) {
 	case "save":
-		return t.save(dir, a)
+		return t.save(cc, dir, a)
 	case "load":
-		return t.load(dir, a.Key)
+		return t.load(cc, dir, a)
 	case "list":
 		return t.list(dir)
 	case "delete":
@@ -135,7 +138,7 @@ func normalizeCheckpointKey(raw string, defaultKey string) (string, error) {
 	return k, nil
 }
 
-func (t *checkpointTool) save(dir string, a checkpointArgs) (*mcp.CallToolResult, error) {
+func (t *checkpointTool) save(cc *mcp.CallContext, dir string, a checkpointArgs) (*mcp.CallToolResult, error) {
 	key, err := normalizeCheckpointKey(a.Key, "latest")
 	if err != nil {
 		return mcp.ToolError("%s", err.Error()), nil
@@ -176,17 +179,61 @@ func (t *checkpointTool) save(dir string, a checkpointArgs) (*mcp.CallToolResult
 	}
 	t.evictOldestIfNeeded(dir)
 
+	var wsSaved string
+	if wp := strings.TrimSpace(a.WorkspacePath); wp != "" {
+		target, err := t.d.resolveTargetFor(cc.Principal, a.Target)
+		if err != nil {
+			return mcp.ToolError("检查点已存入 Hub，但解析 workspace_path 目标机器失败: %s", err.Error()), nil
+		}
+		fsys, guard := t.d.fsFor(target)
+		abs, err := resolveWritePath(t.d, target, guard, wp)
+		if err != nil {
+			return mcp.ToolError("检查点已存入 Hub，但写入项目交接文件被拒绝: %s", err.Error()), nil
+		}
+		if err := fsys.MkdirAll(cc.Ctx, filepath.Dir(abs)); err != nil {
+			return mcp.ToolError("创建交接文件目录失败: %v", err), nil
+		}
+		if err := fsys.WriteFile(cc.Ctx, abs, []byte(md), 0o644); err != nil {
+			return mcp.ToolError("写入项目交接文件 %s 失败: %v", abs, err), nil
+		}
+		wsSaved = abs
+	}
+
 	msg := fmt.Sprintf("✓ 已保存检查点 %q（%d 字节，更新时间 %s）。\n新开对话或切换账号后，直接调用 checkpoint(action=\"load\", key=%q) 即可无损承接进度。",
 		key, len(md), rec.UpdatedAt, key)
-	return mcp.Text(msg).WithStructured(map[string]any{
+	meta := map[string]any{
 		"key":        key,
 		"bytes":      len(md),
 		"updated_at": rec.UpdatedAt,
-	}), nil
+	}
+	if wsSaved != "" {
+		msg += fmt.Sprintf("\n同步写入项目交接笔记：%s", wsSaved)
+		meta["workspace_path"] = wsSaved
+	}
+	return mcp.Text(msg).WithStructured(meta), nil
 }
 
-func (t *checkpointTool) load(dir, rawKey string) (*mcp.CallToolResult, error) {
-	key, err := normalizeCheckpointKey(rawKey, "")
+func (t *checkpointTool) load(cc *mcp.CallContext, dir string, a checkpointArgs) (*mcp.CallToolResult, error) {
+	if wp := strings.TrimSpace(a.WorkspacePath); wp != "" {
+		target, err := t.d.resolveTargetFor(cc.Principal, a.Target)
+		if err != nil {
+			return mcp.ToolError("%s", err.Error()), nil
+		}
+		fsys, guard := t.d.fsFor(target)
+		abs, err := resolveReadPath(t.d, target, guard, wp)
+		if err != nil {
+			return mcp.ToolError("%s", err.Error()), nil
+		}
+		raw, err := fsys.ReadFile(cc.Ctx, abs)
+		if err != nil {
+			return mcp.ToolError("读取项目交接笔记 %s 失败: %v", abs, err), nil
+		}
+		if len(raw) > maxCheckpointBytes*2 {
+			raw = raw[:maxCheckpointBytes*2]
+		}
+		return mcp.Text(string(raw)).WithStructured(map[string]any{"workspace_path": abs}), nil
+	}
+	key, err := normalizeCheckpointKey(a.Key, "")
 	if err != nil {
 		return mcp.ToolError("%s", err.Error()), nil
 	}

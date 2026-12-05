@@ -38,25 +38,20 @@ func (t *globTool) Definition() mcp.ToolDef {
 func (t *globTool) DefinitionFor(p mcp.Principal) mcp.ToolDef {
 	remoteDoc := ""
 	if t.d.fleetEnabled() {
-		remoteDoc = "\n- 远端机器有 rg 就用 rg，没有就退回 find，并在结果里注明。"
+		remoteDoc = "远端优先 rg --files，回退 find。"
 	}
 	return mcp.ToolDef{
 		Name:  "glob",
 		Title: "按文件名模式查找",
-		Description: fmt.Sprintf(`按通配模式查找文件路径，默认按修改时间从新到旧排列（先看到最近改过的文件）。
-
-- pattern 支持 * ? [] {a,b}，以及跨层级的 **，例如 "**/*.go"、"src/**/*.{ts,tsx}"、"Dockerfile*"。
-- 模式不含 / 时会自动按任意层级匹配文件名（"*.go" 等价于 "**/*.go"）。
-- path 指定搜索起点，默认当前工作目录。
-- 默认最多返回 %d 条，跳过 .git、node_modules 等目录。
-- 找内容用 search，找文件名用 glob。%s`, t.d.Cfg.Tools.Search.MaxGlobResult, remoteDoc),
+		Description: fmt.Sprintf(`按通配模式查找文件路径（默认按修改时间倒序，最多 %d 条，跳过 .git、node_modules 等；不含 / 时自动跨层级匹配）。%s`,
+			t.d.Cfg.Tools.Search.MaxGlobResult, remoteDoc),
 		InputSchema: t.d.schemaWithTargetFor(p, map[string]any{
-			"pattern":      strProp("文件名通配模式，如 **/*.go"),
-			"path":         strProp("搜索起点目录"),
-			"sort_by":      enumProp("排序方式，默认 mtime", "mtime", "path", "size"),
-			"max_results":  intProp("最多返回多少条", 1, 5000),
-			"hidden":       boolProp("包含隐藏文件与常被忽略的目录"),
-			"include_dirs": boolProp("结果中也包含目录"),
+			"pattern":      strProp("通配模式，如 **/*.go 或 src/**/*.{ts,tsx}"),
+			"path":         strProp("起点目录"),
+			"sort_by":      enumProp("排序：mtime（默认）| path | size", "mtime", "path", "size"),
+			"max_results":  intProp("返回条数上限", 1, 5000),
+			"hidden":       boolProp("包含隐藏与忽略目录"),
+			"include_dirs": boolProp("同时返回目录"),
 		}, "pattern"),
 		Annotations: &mcp.ToolAnnotations{
 			ReadOnlyHint:    mcp.Ptr(true),

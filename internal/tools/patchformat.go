@@ -313,15 +313,18 @@ func applyHunks(original string, hunks []hunk) (string, []string, error) {
 
 		start, how := findBlock(lines, expected, searchFrom, h.atEOF)
 		if start < 0 {
-			actualSnippet := closestContextSnippet(lines, expected, h.header, searchFrom)
+			actualSnippet, rFrom, rTo := closestContextSnippetRange(lines, expected, h.header, searchFrom)
 			if actualSnippet != "" {
 				actualSnippet = "\n" + actualSnippet + "\n"
 			}
+			rangeHint := "请先用 read 看一眼这段的当前内容"
+			if rTo > 0 {
+				rangeHint = fmt.Sprintf("可直接按上方实际代码重调 apply_patch，或先调 read(ranges=[\"%d-%d\"]) 看清周边内容", max(1, rFrom-5), rTo+5)
+			}
 			return "", notes, fmt.Errorf("第 %d 个 @@ 块的上下文在文件里找不到。\n"+
 				"期望匹配的内容（前 5 行）：\n%s\n%s"+
-				"请先用 read 看一眼这段的当前内容，再按实际文本重新生成补丁；"+
-				"注意上下文行要一字不差（含缩进）",
-				hi+1, indentLines(firstN(expected, 5), "  | "), actualSnippet)
+				"自愈提示：%s；注意上下文行要一字不差（含缩进）",
+				hi+1, indentLines(firstN(expected, 5), "  | "), actualSnippet, rangeHint)
 		}
 		if how != "exact" {
 			notes = append(notes, fmt.Sprintf("第 %d 块以%s方式匹配（文件里的空白与补丁不完全一致）", hi+1, how))
@@ -438,8 +441,13 @@ func indentLines(lines []string, prefix string) string {
 // closestContextSnippet 在匹配失败时定位文件里最接近的锚点行，回显实际 5–10 行上下文（带 1-based 行号），
 // 减少模型为了核对上下文而额外调用一次 read 的轮次。
 func closestContextSnippet(lines, expected []string, header string, searchFrom int) string {
+	s, _, _ := closestContextSnippetRange(lines, expected, header, searchFrom)
+	return s
+}
+
+func closestContextSnippetRange(lines, expected []string, header string, searchFrom int) (string, int, int) {
 	if len(lines) == 0 {
-		return "文件当前为空。"
+		return "文件当前为空。", 0, 0
 	}
 	anchor := -1
 	bestScore := 0
@@ -509,7 +517,7 @@ func closestContextSnippet(lines, expected []string, header string, searchFrom i
 	for i := from; i < to; i++ {
 		fmt.Fprintf(&sb, "\n%4d\t%s", i+1, lines[i])
 	}
-	return sb.String()
+	return sb.String(), from + 1, to
 }
 
 // countChanges 统计一组 hunk 的增删行数。

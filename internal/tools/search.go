@@ -52,31 +52,23 @@ func (t *searchTool) DefinitionFor(p mcp.Principal) mcp.ToolDef {
 	}
 	remoteDoc := ""
 	if t.d.fleetEnabled() {
-		remoteDoc = "\n- 远端机器有 rg 就用 rg，没有就退回 grep -rnE，并在结果里注明。"
+		remoteDoc = "远端优先 rg，回退 grep。"
 	}
 	return mcp.ToolDef{
 		Name:  "search",
 		Title: "按内容搜索",
-		Description: fmt.Sprintf(`在文件内容里搜索正则%s，输出 路径:行号:内容。
-
-- pattern 默认按正则解释；要搜字面量（含 . ( ) 等符号）请设 literal=true。
-- path 可以是目录或单个文件，默认当前工作目录。
-- glob 用来限定文件范围，例如 "*.go"、"**/*.{ts,tsx}"、"!vendor/**"。
-- files_only=true 只列出命中的文件名，适合先摸清范围。
-- context_lines 输出命中行前后各 N 行上下文。
-- 默认最多返回 %d 条，超出会提示收窄条件。
-- 默认跳过 .git、node_modules、vendor 等目录；hidden=true 时也搜隐藏文件。%s`,
+		Description: fmt.Sprintf(`按正则或字面量（literal=true）检索文件内容%s，返回 路径:行号:内容（默认最多 %d 条 / 48 KB，自动跳过 .git、node_modules 等目录）。%s`,
 			engineDoc, t.d.Cfg.Tools.Search.MaxResults, remoteDoc),
 		InputSchema: t.d.schemaWithTargetFor(p, map[string]any{
-			"pattern":          strProp("正则表达式（或 literal=true 时的字面量）"),
-			"path":             strProp("搜索起点，目录或文件"),
-			"glob":             strProp("文件名过滤，如 *.go；! 开头表示排除"),
-			"literal":          boolProp("把 pattern 当字面量而非正则"),
+			"pattern":          strProp("正则或字面量（设 literal=true）"),
+			"path":             strProp("起点目录或文件"),
+			"glob":             strProp("文件过滤（如 *.go 或 !vendor/**）"),
+			"literal":          boolProp("按纯文本字面量匹配"),
 			"case_insensitive": boolProp("忽略大小写"),
-			"context_lines":    intProp("命中行前后各输出多少行上下文", 0, 20),
-			"files_only":       boolProp("只输出命中的文件路径"),
-			"max_results":      intProp("最多返回多少条", 1, 5000),
-			"hidden":           boolProp("包含隐藏文件与被忽略的目录"),
+			"context_lines":    intProp("前后上下文行数", 0, 20),
+			"files_only":       boolProp("仅返回命中文件名"),
+			"max_results":      intProp("返回条数上限", 1, 5000),
+			"hidden":           boolProp("包含隐藏与忽略目录"),
 		}, "pattern"),
 		Annotations: &mcp.ToolAnnotations{
 			ReadOnlyHint:    mcp.Ptr(true),
