@@ -951,6 +951,146 @@ function runTests(test) {
     assert.strictEqual(bridge.getTabStatus().detected_mode, 'task');
     bridge.destroy();
   });
+
+  test('hidden background tab (doc.hidden=true): completes without foreground focus despite finished thinking/tool cards & opacity:0 stop button, and strips "Gemini said"', async () => {
+    let currentNow = 50000;
+    const sentBgMessages = [];
+    const assistantTurns = [];
+    let sendClicked = false;
+
+    const editor = makeSimpleElement('DIV', {
+      className: 'ql-editor textarea new-input-ui',
+      attrs: { contenteditable: 'true', role: 'textbox' }
+    });
+
+    // Lingering opacity:0 stop button left in DOM after generation finished while tab is hidden (doc.hidden = true)
+    const hiddenOpacityZeroStopBtn = makeSimpleElement('BUTTON', {
+      className: 'stop-button',
+      attrs: { 'aria-label': 'Stop response' },
+      __opacity: '0'
+    });
+    // Finished historical <mcp-tool-call> and [data-test-id="thinking-toggle"] inside the completed turn
+    const finishedToolCard = makeSimpleElement('DIV', {
+      className: 'mcp-tool-call',
+      attrs: { 'data-test-id': 'mcp-tool-call-card' },
+      textContent: 'Ran m2f:servers'
+    });
+    const finishedThinkingHeader = makeSimpleElement('BUTTON', {
+      attrs: { 'data-test-id': 'thinking-header-toggle' },
+      textContent: 'Show thinking'
+    });
+    const copyBtn = makeSimpleElement('BUTTON', {
+      attrs: { 'aria-label': 'Copy response' }
+    });
+
+    const sendBtn = makeSimpleElement('BUTTON', {
+      className: 'send-button',
+      attrs: { 'aria-label': 'Send message' },
+      onclick() {
+        sendClicked = true;
+        editor.textContent = '';
+        editor.innerText = '';
+        win.location.href = 'https://gemini.google.com/app/75a0f3eecc702618';
+        const turn = makeSimpleElement('MODEL-RESPONSE', {
+          innerText: 'Gemini said\n\npong',
+          textContent: 'Gemini said\n\npong',
+          querySelectorAll(sel) {
+            if (sel.includes('Copy') || sel.includes('Good response')) return [copyBtn];
+            return [];
+          }
+        });
+        assistantTurns.push(turn);
+      }
+    });
+
+    const doc = {
+      nodeType: 9,
+      hidden: true,
+      visibilityState: 'hidden',
+      hasFocus: () => false,
+      title: '连通性测试',
+      createElement: (t) => makeSimpleElement(t),
+      createTextNode: (txt) => ({ nodeType: 3, textContent: txt }),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'insertText') {
+          editor.textContent = val;
+          editor.innerText = val;
+          return true;
+        }
+        return false;
+      },
+      querySelectorAll: () => [],
+      body: {
+        nodeType: 1,
+        querySelectorAll(sel) {
+          if (sel.includes('ql-editor') || sel.includes('contenteditable')) return [editor];
+          if (sel.includes('stop-button') || (sel.includes('Stop') && !sel.includes('Send'))) {
+            return sendClicked ? [hiddenOpacityZeroStopBtn] : [];
+          }
+          if (sel.includes('tool-call') || sel.includes('thinking')) {
+            return sendClicked ? [finishedToolCard, finishedThinkingHeader] : [];
+          }
+          if (sel.includes('send-button') && !sendClicked) return [sendBtn];
+          if (sel.includes('model-response')) return assistantTurns;
+          return [];
+        }
+      }
+    };
+
+    const win = {
+      location: { href: 'https://gemini.google.com/app', hostname: 'gemini.google.com' },
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+      getComputedStyle: (el) => ({
+        display: 'block',
+        visibility: 'visible',
+        opacity: el && el.__opacity !== undefined ? el.__opacity : '1',
+        backgroundColor: 'transparent'
+      })
+    };
+
+    const bridge = createOmniContentBridge({
+      doc,
+      win,
+      now: () => currentNow,
+      engine: {
+        stats: { allowCount: 0, continueCount: 0 },
+        settings: { idleSettleMs: 1200 },
+        circuitBreaker: { tripped: false },
+        // Even if KenEasy engine still had isGenerating=true from relaxed hidden stop scan, bridge must not wedge!
+        isGenerating: true,
+        detectedModel: 'Carbon',
+        addLog() {},
+        scan() {}
+      },
+      sendToBackground(msg, cb) {
+        sentBgMessages.push(msg);
+        if (cb) cb({ ok: true });
+      }
+    });
+
+    const disp = await bridge.dispatchTask({
+      task_id: 'gwt_bg_pong',
+      use_mention: false,
+      prompt: '连通性测试 2。请只回复四个字符：pong'
+    });
+    assert.strictEqual(disp.accepted, true);
+
+    // Tab stays strictly in background (doc.hidden === true) — bridge_bg probes via GMAH_OMNI_TAB_PROBE!
+    currentNow += 400;
+    bridge.handleMessage({ type: 'GMAH_OMNI_TAB_PROBE', tick_progress: true }, {}, () => {});
+    currentNow += 1500;
+    let probeResp = null;
+    bridge.handleMessage({ type: 'GMAH_OMNI_TAB_PROBE', tick_progress: true }, {}, (r) => {
+      probeResp = r;
+    });
+
+    const completed = sentBgMessages.find((m) => m.type === 'GMAH_OMNI_TASK_UPDATE' && m.state === 'completed');
+    assert.ok(completed, 'hidden background tab must complete via probe without ever bringing tab to foreground');
+    assert.strictEqual(completed.response_text, 'pong', 'must strip "Gemini said" accessibility prefix cleanly');
+    assert.strictEqual(probeResp && probeResp.status && probeResp.status.busy, false, 'tab status must immediately clear busy=false');
+    bridge.destroy();
+  });
 }
 
 module.exports = { runTests };

@@ -7,11 +7,75 @@
 
   const STORAGE_KEY = (D && D.STORAGE_KEY) || 'gmah_settings_v1';
   const PAIRING_STORAGE_KEY = 'gmah_omni_pairing_v1';
-  const EXTENSION_VERSION = '2.3.2';
+  const EXTENSION_VERSION = '2.3.3';
   const WS_HEARTBEAT_MS = 18000;
+  const ACTIVE_TASK_WATCHDOG_MS = 1400;
   const DISPATCH_STAGGER_MS = 650;
   const NEW_TAB_READY_TIMEOUT_MS = 14000;
   const PAIR_SESSION_TTL_MS = 10 * 60 * 1000;
+
+  /**
+   * Self-contained MAIN-world shim injected into background Gemini tabs executing active tasks.
+   * Chromium pauses window.requestAnimationFrame while document.hidden === true, which can leave
+   * Angular/Lit streaming markdown chunks or turn-completion action bars queued in rAF until focused.
+   */
+  function pumpHiddenTabAnimationFrames() {
+    try {
+      if (!window.__gmahHiddenRafPatched__ && typeof window.requestAnimationFrame === 'function') {
+        window.__gmahHiddenRafPatched__ = true;
+        const origRaf = window.requestAnimationFrame.bind(window);
+        const origCancel =
+          typeof window.cancelAnimationFrame === 'function'
+            ? window.cancelAnimationFrame.bind(window)
+            : null;
+        const fallbackTimers = new Map();
+        window.requestAnimationFrame = function (cb) {
+          if (typeof cb !== 'function') return origRaf(cb);
+          let ran = false;
+          let rafId = 0;
+          const wrapped = (ts) => {
+            if (ran) return;
+            ran = true;
+            const tid = fallbackTimers.get(rafId);
+            if (tid !== undefined) {
+              fallbackTimers.delete(rafId);
+              clearTimeout(tid);
+            }
+            cb(ts);
+          };
+          rafId = origRaf(wrapped);
+          if (document.hidden) {
+            const tid = setTimeout(() => {
+              fallbackTimers.delete(rafId);
+              if (ran) return;
+              ran = true;
+              if (origCancel) {
+                try { origCancel(rafId); } catch (_) {}
+              }
+              try {
+                cb(typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+              } catch (_) {}
+            }, 48);
+            fallbackTimers.set(rafId, tid);
+          }
+          return rafId;
+        };
+        if (origCancel) {
+          window.cancelAnimationFrame = function (id) {
+            const tid = fallbackTimers.get(id);
+            if (tid !== undefined) {
+              fallbackTimers.delete(id);
+              clearTimeout(tid);
+            }
+            return origCancel(id);
+          };
+        }
+      }
+      return { ok: true, hidden: Boolean(document.hidden) };
+    } catch (_) {
+      return { ok: false };
+    }
+  }
 
   function detectPlatformTag() {
     try {
@@ -102,6 +166,8 @@
     const reservedTabs = new Set(); // tabIds currently mid-allocation
     const taskToTab = new Map(); // taskId -> tabId
     const pendingTaskUpdates = new Map(); // taskId -> latest ws task_update payload (flushed on WS ready)
+    let activeTaskWatchdogTimer = null;
+    let watchdogInFlight = false;
 
     function loadSettings(cb) {
       if (!api || !api.storage || !api.storage.local) {
@@ -269,12 +335,69 @@
         busy: Boolean(st.busy || isReserved),
         has_draft: Boolean(st.has_draft),
         active_task_id: String(st.active_task_id || ''),
+        detected_mode: String(st.detected_mode || ''),
         detected_model: String(st.detected_model || ''),
         breaker_tripped: Boolean(st.breaker_tripped),
         breaker_reason: String(st.breaker_reason || '')
       };
       tabCache.set(tab.id, info);
       return info;
+    }
+
+    function wakeHiddenTaskTab(tabId) {
+      if (!api || !api.scripting || typeof api.scripting.executeScript !== 'function') return;
+      if (typeof tabId !== 'number') return;
+      try {
+        const res = api.scripting.executeScript(
+          {
+            target: { tabId },
+            world: 'MAIN',
+            func: pumpHiddenTabAnimationFrames
+          },
+          () => {
+            void (api.runtime && api.runtime.lastError);
+          }
+        );
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } catch (_) {}
+    }
+
+    async function pollActiveTaskTabsOnce() {
+      if (watchdogInFlight) return;
+      if (taskToTab.size === 0) {
+        stopActiveTaskWatchdog();
+        return;
+      }
+      watchdogInFlight = true;
+      pingServiceWorkerKeepAlive();
+      try {
+        const uniqueTabIds = Array.from(new Set(taskToTab.values()));
+        for (let i = 0; i < uniqueTabIds.length; i++) {
+          const tabId = uniqueTabIds[i];
+          wakeHiddenTaskTab(tabId);
+          await sendTabMessage(tabId, { type: 'GMAH_OMNI_TAB_PROBE', tick_progress: true }, 1800);
+        }
+      } catch (_) {
+      } finally {
+        watchdogInFlight = false;
+        if (taskToTab.size === 0) {
+          stopActiveTaskWatchdog();
+        }
+      }
+    }
+
+    function startActiveTaskWatchdog() {
+      if (activeTaskWatchdogTimer !== null || taskToTab.size === 0) return;
+      activeTaskWatchdogTimer = timers.setInterval(() => {
+        pollActiveTaskTabsOnce();
+      }, ACTIVE_TASK_WATCHDOG_MS);
+    }
+
+    function stopActiveTaskWatchdog() {
+      if (activeTaskWatchdogTimer !== null) {
+        timers.clearInterval(activeTaskWatchdogTimer);
+        activeTaskWatchdogTimer = null;
+      }
     }
 
     async function collectLiveGeminiTabs() {
@@ -612,6 +735,8 @@
       reservedTabs.add(targetTabId);
       taskToTab.set(taskId, targetTabId);
       lastDispatchAt = nowFn();
+      wakeHiddenTaskTab(targetTabId);
+      startActiveTaskWatchdog();
 
       try {
         const dispatchPayload = Object.assign({}, params, {
@@ -631,6 +756,7 @@
         reservedTabs.delete(targetTabId);
         if (!resp || !resp.accepted) {
           taskToTab.delete(taskId);
+          if (taskToTab.size === 0) stopActiveTaskWatchdog();
           return {
             accepted: false,
             error: (resp && resp.error) || `向标签页 tab#${targetTabId} 投递任务超时`
@@ -647,6 +773,7 @@
       } catch (err) {
         reservedTabs.delete(targetTabId);
         taskToTab.delete(taskId);
+        if (taskToTab.size === 0) stopActiveTaskWatchdog();
         return { accepted: false, error: String((err && err.message) || err) };
       }
     }
@@ -658,6 +785,7 @@
       if (typeof tabId === 'number') {
         const resp = await sendTabMessage(tabId, { type: 'GMAH_OMNI_CANCEL', task_id: taskId }, 3500);
         taskToTab.delete(taskId);
+        if (taskToTab.size === 0) stopActiveTaskWatchdog();
         pushTabsSync();
         return resp || { cancelled: true };
       }
@@ -947,6 +1075,7 @@
             busy: Boolean(st.busy || reservedTabs.has(tabId)),
             has_draft: Boolean(st.has_draft),
             active_task_id: String(st.active_task_id || ''),
+            detected_mode: String(st.detected_mode || ''),
             detected_model: String(st.detected_model || ''),
             breaker_tripped: Boolean(st.breaker_tripped),
             breaker_reason: String(st.breaker_reason || '')
@@ -967,6 +1096,7 @@
           msg.state === 'completed' || msg.state === 'failed' || msg.state === 'cancelled';
         if (terminal) {
           taskToTab.delete(msg.task_id);
+          if (taskToTab.size === 0) stopActiveTaskWatchdog();
         }
         const wireMsg = {
           type: 'task_update',
@@ -1036,6 +1166,7 @@
       for (const [taskId, mappedTabId] of Array.from(taskToTab.entries())) {
         if (mappedTabId === tabId) {
           taskToTab.delete(taskId);
+          if (taskToTab.size === 0) stopActiveTaskWatchdog();
           const abortMsg = {
             type: 'task_update',
             task_id: taskId,
@@ -1100,6 +1231,7 @@
 
     function destroy() {
       cancelActivePairing(true);
+      stopActiveTaskWatchdog();
       closeSocket();
       connState = 'disconnected';
     }

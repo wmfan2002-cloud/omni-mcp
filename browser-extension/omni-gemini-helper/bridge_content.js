@@ -43,6 +43,154 @@
     high: /^(?:high|高)(?:\b|\s|$)/i
   };
 
+  const TURN_COMPLETION_ACTION_SELECTOR = [
+    'message-actions button',
+    'button[aria-label*="Good response" i]',
+    'button[aria-label*="Bad response" i]',
+    'button[aria-label*="Copy" i]',
+    'button[aria-label*="Redo" i]',
+    'button[aria-label*="Regenerate" i]',
+    'button[aria-label*="Modify response" i]',
+    'button[aria-label*="回答不错"]',
+    'button[aria-label*="回答不好"]',
+    'button[aria-label*="复制"]',
+    'button[aria-label*="複製"]',
+    'button[aria-label*="重新生成"]',
+    'button[aria-label*="コピー"]',
+    'button[data-test-id*="copy-button"]',
+    'button[data-test-id*="thumbs-up"]',
+    'mat-icon[fonticon="thumb_up"]',
+    'mat-icon[data-mat-icon-name="thumb_up"]',
+    'mat-icon[fonticon="content_copy"]',
+    'mat-icon[data-mat-icon-name="content_copy"]'
+  ].join(',');
+
+  const ACTIVE_TURN_SPINNER_SELECTOR = [
+    'mat-progress-spinner',
+    'mat-progress-bar',
+    '[role="progressbar"]',
+    '[aria-busy="true"]',
+    '.response-streaming',
+    '.streaming-indicator',
+    '.pending-response'
+  ].join(',');
+
+  function isStrictlyVisibleElement(el, win) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.hidden === true || el.disabled === true) return false;
+    if (el.getAttribute) {
+      if (el.getAttribute('aria-hidden') === 'true' || el.getAttribute('aria-disabled') === 'true') {
+        return false;
+      }
+    }
+    const cls = typeof el.className === 'string' ? el.className : '';
+    if (/\b(?:ng-hide|cdk-visually-hidden|visually-hidden|display-none|d-none|invisible)\b/i.test(cls)) {
+      return false;
+    }
+    if (win && typeof win.getComputedStyle === 'function') {
+      try {
+        const st = win.getComputedStyle(el);
+        if (st) {
+          if (st.display === 'none' || st.visibility === 'hidden') return false;
+          if (st.opacity !== '' && Number.isFinite(parseFloat(st.opacity)) && parseFloat(st.opacity) <= 0.02) {
+            return false;
+          }
+        }
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  function hasTurnCompletionActions(turnEl, win) {
+    if (!turnEl || typeof turnEl.querySelectorAll !== 'function') return false;
+    try {
+      const hits = turnEl.querySelectorAll(TURN_COMPLETION_ACTION_SELECTOR);
+      for (let i = 0; i < hits.length; i++) {
+        if (isStrictlyVisibleElement(hits[i], win)) return true;
+      }
+      const syms = turnEl.querySelectorAll('mat-icon, .google-symbols, .material-symbols-outlined, .material-symbols-rounded');
+      for (let i = 0; i < syms.length; i++) {
+        const txt = String(syms[i].textContent || '').trim().toLowerCase();
+        if ((txt === 'thumb_up' || txt === 'content_copy') && isStrictlyVisibleElement(syms[i], win)) {
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function hasActiveTurnSpinnerOrPendingApproval(turnEl, doc, win) {
+    if (turnEl && typeof turnEl.querySelectorAll === 'function') {
+      try {
+        const spinners = turnEl.querySelectorAll(ACTIVE_TURN_SPINNER_SELECTOR);
+        for (let i = 0; i < spinners.length; i++) {
+          if (isStrictlyVisibleElement(spinners[i], win)) return true;
+        }
+      } catch (_) {}
+    }
+    // Check if an unclicked MCP tool approval button ("Always allow" / "始终允许" / "Allow") is awaiting click
+    if (doc && D && Array.isArray(D.DEFAULT_SETTINGS && D.DEFAULT_SETTINGS.alwaysAllowKeywords)) {
+      const allowKws = D.DEFAULT_SETTINGS.alwaysAllowKeywords.concat(D.DEFAULT_SETTINGS.singleAllowKeywords || []);
+      const btns = queryDeep(doc, 'button, [role="button"], [role="menuitem"]');
+      for (let i = 0; i < btns.length; i++) {
+        const b = btns[i];
+        if (!b || b.disabled === true) continue;
+        if (b.closest && b.closest('#gmah-hud, nav, aside, header, rich-textarea')) continue;
+        if (!isStrictlyVisibleElement(b, win)) continue;
+        const lbl = (E && E.getElementLabel ? E.getElementLabel(b) : String(b.innerText || b.textContent || '')).trim();
+        if (lbl && lbl.length <= 28 && D.matchButtonLabel && D.matchButtonLabel(lbl, allowKws, { mode: 'exact' })) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Extracts clean assistant reply Markdown/text from a Gemini turn element,
+   * stripping screen-reader "Gemini said" / "Gemini 说" headings and collapsed thought toggles.
+   */
+  function extractCleanAssistantText(turnEl) {
+    if (!turnEl) return '';
+    let raw = '';
+    if (typeof turnEl.querySelectorAll === 'function') {
+      try {
+        const bodySelectors = [
+          'message-content .markdown',
+          '.model-response-text .markdown',
+          '.markdown-main-panel',
+          '.model-response-text',
+          'message-content'
+        ];
+        for (let i = 0; i < bodySelectors.length; i++) {
+          const nodes = turnEl.querySelectorAll(bodySelectors[i]);
+          if (nodes && nodes.length > 0) {
+            const parts = [];
+            for (let j = 0; j < nodes.length; j++) {
+              const n = nodes[j];
+              if (n.closest && n.closest('model-thoughts, .thoughts-container, [data-test-id*="thought"]')) {
+                continue;
+              }
+              const t = String(n.innerText || n.textContent || '').trim();
+              if (t) parts.push(t);
+            }
+            if (parts.length > 0) {
+              raw = parts.join('\n\n');
+              break;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    if (!raw) {
+      raw = String(turnEl.innerText || turnEl.textContent || '');
+    }
+    return raw
+      .replace(/^\s*(?:Gemini\s+said|Gemini\s*说|Gemini\s*說|Gemini\s*の回答)\s*(?:\r?\n)+/i, '')
+      .replace(/^\s*(?:Show\s+thinking|Hide\s+thinking|显示思路|隐藏思路|顯示思路|隱藏思路)\s*(?:\r?\n)+/i, '')
+      .trim();
+  }
+
   function queryDeep(doc, selector) {
     if (!doc) return [];
     if (E && typeof E.collectClickableElements === 'function') {
@@ -670,8 +818,11 @@
             : '';
       const hasDraft = !nonChat && !activeTask && (draftText.length > 0 || hasDraftAttachments(doc, win));
       const stopBtn = !nonChat && E && E.findStopButton ? E.findStopButton(doc, win) : null;
-      const toolBusy = !nonChat && E && E.hasActiveToolOrThinking ? E.hasActiveToolOrThinking(doc, win) : false;
-      const engBusy = Boolean(eng && (eng.isGenerating || eng.stallRecovery));
+      const strictStop = !nonChat && stopBtn && isStrictlyVisibleElement(stopBtn, win) ? stopBtn : null;
+      const turns = !nonChat && E && E.getAssistantTurns ? E.getAssistantTurns(doc) : [];
+      const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
+      const toolBusy = !nonChat ? hasActiveTurnSpinnerOrPendingApproval(latestTurn, doc, win) : false;
+      const engBusy = Boolean(eng && eng.stallRecovery);
       const breakerTripped = Boolean(eng && eng.circuitBreaker && eng.circuitBreaker.tripped);
       const breakerReason = breakerTripped ? String((eng.circuitBreaker && eng.circuitBreaker.reason) || '') : '';
       const modeInfo = !nonChat ? findComposerModeControls(doc, win) : { activeMode: '' };
@@ -681,7 +832,7 @@
         title: (doc && doc.title) || 'Gemini',
         non_chat: nonChat,
         conversation_id: extractConvId(url),
-        busy: Boolean(activeTask || stopBtn || toolBusy || engBusy),
+        busy: Boolean(activeTask || strictStop || toolBusy || engBusy),
         has_draft: hasDraft,
         active_task_id: activeTask ? activeTask.taskId : '',
         detected_mode: modeInfo.activeMode || '',
@@ -782,11 +933,6 @@
         emitTaskUpdate('running');
       }
 
-      const stopBtn = E && E.findStopButton ? E.findStopButton(doc, win) : null;
-      const toolBusy = E && E.hasActiveToolOrThinking ? E.hasActiveToolOrThinking(doc, win) : false;
-      const engBusy = Boolean(eng && (eng.isGenerating || eng.stallRecovery));
-      const isGeneratingNow = Boolean(stopBtn || toolBusy || engBusy);
-
       const turns = E && E.getAssistantTurns ? E.getAssistantTurns(doc) : [];
       const curFp = E && E.computeResponseFingerprint ? E.computeResponseFingerprint(turns) : null;
       const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
@@ -797,17 +943,38 @@
             (curFp && curFp !== task.baselineFp))
       );
 
-      if (isGeneratingNow) {
-        task.sawActivity = true;
-        task.lastProgressAt = now;
-      }
+      const rawStopBtn =
+        (E && E.findStopButton ? E.findStopButton(doc, win, null, true) : null) ||
+        (E && E.findStopButton ? E.findStopButton(doc, win, null, false) : null);
+      const liveStopBtn = rawStopBtn && isStrictlyVisibleElement(rawStopBtn, win) ? rawStopBtn : null;
+      const turnSpinnerOrApproval = hasActiveTurnSpinnerOrPendingApproval(latestTurn, doc, win);
+      const engRecovering = Boolean(eng && eng.stallRecovery);
+      const turnHasFooterActions = hasNewTurn && hasTurnCompletionActions(latestTurn, win);
+
       if (curFp && curFp !== task.lastSeenFp) {
         task.lastSeenFp = curFp;
+        task.lastFpChangeAt = now;
         task.lastProgressAt = now;
         if (hasNewTurn) task.sawActivity = true;
       }
 
-      if (isGeneratingNow) return;
+      // Detect genuine generation while preventing background frozen 0x0/opacity:0 stop icons or finished
+      // historical <mcp-tool-call> / [data-test-id*="thinking"] blocks from wedging the task forever.
+      let isGeneratingNow = Boolean(liveStopBtn || turnSpinnerOrApproval || engRecovering);
+      if (isGeneratingNow && hasNewTurn && !engRecovering) {
+        const sinceTextChanged = now - (task.lastFpChangeAt || task.submittedAt);
+        if (turnHasFooterActions && !turnSpinnerOrApproval && sinceTextChanged >= 1600) {
+          isGeneratingNow = false;
+        } else if (!liveStopBtn && sinceTextChanged >= 5500) {
+          isGeneratingNow = false;
+        }
+      }
+
+      if (isGeneratingNow) {
+        task.sawActivity = true;
+        task.lastProgressAt = now;
+        return;
+      }
 
       // Guard if send never triggered any response after 25s
       if (!task.sawActivity && !hasNewTurn) {
@@ -821,16 +988,16 @@
 
       if (!hasNewTurn) return;
 
-      const latestText = latestTurn ? String(latestTurn.innerText || latestTurn.textContent || '').trim() : '';
+      const latestText = extractCleanAssistantText(latestTurn);
       if (!latestText) return;
 
       const idleSettleMs = (eng && eng.settings && Number(eng.settings.idleSettleMs)) || 1800;
       const hasDoneMarker = DONE_MARKER_RE.test(latestText);
-      const requiredSettleMs = hasDoneMarker
+      const requiredSettleMs = hasDoneMarker || turnHasFooterActions
         ? Math.max(1100, Math.round(idleSettleMs * 0.7))
         : Math.max(2800, idleSettleMs + 1200);
 
-      if (now - task.lastProgressAt >= requiredSettleMs) {
+      if (now - (task.lastFpChangeAt || task.lastProgressAt) >= requiredSettleMs) {
         finishActiveTask('completed', {
           response_text: latestText
         });
@@ -1123,6 +1290,7 @@
         baselineTurnCount: baselineTurns.length,
         baselineFp,
         lastSeenFp: baselineFp,
+        lastFpChangeAt: startNow,
         lastProgressAt: startNow,
         sawActivity: false,
         baseAllow: getAllowCount(),
@@ -1287,6 +1455,7 @@
 
         activeTask.phase = 'watching';
         activeTask.submittedAt = nowFn();
+        activeTask.lastFpChangeAt = nowFn();
         activeTask.lastProgressAt = nowFn();
         activeTask.timerId = timers.setInterval(checkActiveTaskProgress, 500);
 
@@ -1326,6 +1495,11 @@
     function handleMessage(msg, _sender, sendResponse) {
       if (!msg || typeof msg !== 'object') return false;
       if (msg.type === 'GMAH_OMNI_TAB_PROBE') {
+        if (activeTask && activeTask.phase === 'watching') {
+          try {
+            checkActiveTaskProgress();
+          } catch (_) {}
+        }
         sendResponse({ ok: true, status: getTabStatus() });
         return false;
       }
@@ -1381,6 +1555,8 @@
     createOmniContentBridge,
     findMentionOption,
     findComposerModeControls,
+    extractCleanAssistantText,
+    hasTurnCompletionActions,
     triggerEditorTyping,
     appendPromptPreservingChips,
     hasDraftAttachments,
