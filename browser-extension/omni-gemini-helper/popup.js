@@ -139,6 +139,9 @@
       setVal('omniHubUrl', s.omniHubUrl || '');
       setVal('omniBrowserName', s.omniBrowserName || 'chrome-gemini');
       setVal('omniDefaultMcpApp', s.omniDefaultMcpApp || '');
+      setVal('omniDefaultMode', s.omniDefaultMode || '');
+      setVal('omniDefaultModel', s.omniDefaultModel || '');
+      setVal('omniDefaultThinkingLevel', s.omniDefaultThinkingLevel || '');
       setVal('omniMaxParallelTabs', s.omniMaxParallelTabs || 3);
       setVal('omniToken', s.omniToken || '');
       setVal('customAlwaysAllowKeywords', (s.customAlwaysAllowKeywords || []).join('\n'));
@@ -456,6 +459,15 @@
           omniDefaultMcpApp: byId('omniDefaultMcpApp')
             ? D.sanitizeMcpAppName(getStr('omniDefaultMcpApp'), '')
             : currentSettings.omniDefaultMcpApp,
+          omniDefaultMode: byId('omniDefaultMode')
+            ? D.sanitizeComposerMode(getStr('omniDefaultMode'), '')
+            : currentSettings.omniDefaultMode,
+          omniDefaultModel: byId('omniDefaultModel')
+            ? D.sanitizeModelName(getStr('omniDefaultModel'), '')
+            : currentSettings.omniDefaultModel,
+          omniDefaultThinkingLevel: byId('omniDefaultThinkingLevel')
+            ? D.sanitizeThinkingLevel(getStr('omniDefaultThinkingLevel'), '')
+            : currentSettings.omniDefaultThinkingLevel,
           omniMaxParallelTabs: getNum('omniMaxParallelTabs', D.DEFAULT_SETTINGS.omniMaxParallelTabs),
           omniAutoOpenTabs: getBool('omniAutoOpenTabs', D.DEFAULT_SETTINGS.omniAutoOpenTabs),
           omniToken: byId('omniToken')
@@ -743,6 +755,9 @@
         'omniHubUrl',
         'omniBrowserName',
         'omniDefaultMcpApp',
+        'omniDefaultMode',
+        'omniDefaultModel',
+        'omniDefaultThinkingLevel',
         'omniMaxParallelTabs',
         'omniToken',
         'customAlwaysAllowKeywords',

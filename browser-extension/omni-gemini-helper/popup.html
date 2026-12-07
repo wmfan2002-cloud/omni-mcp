@@ -14,10 +14,10 @@
         <div class="brand-info">
           <div class="brand-title-row">
             <h1 data-i18n="popupTitle">Gemini MCP 助手</h1>
-            <span class="badge-beta" id="popupBetaBadge">v2.3.1</span>
+            <span class="badge-beta" id="popupBetaBadge">v2.3.2</span>
           </div>
           <p class="subtitle" data-i18n="popupSubtitle">自动允许 · 默认模型锁定 · 多语言防误触</p>
-          <div class="beta-notice">✅ Omni-MCP 并行桥接正式发布版 (v2.3.1)</div>
+          <div class="beta-notice">✅ Omni-MCP 并行桥接正式发布版 (v2.3.2)</div>
         </div>
       </div>
       <label class="switch" title="总开关" data-i18n-title="popupMasterTitle">
@@ -129,6 +129,29 @@
           <input type="text" id="omniDefaultMcpApp" maxlength="64" placeholder="m2f 或 omni-mcp" data-i18n-placeholder="phOmniDefaultMcp" />
         </label>
       </div>
+      <div class="grid-2">
+        <label class="field">
+          <span data-i18n="lblOmniDefaultMode">派单默认模式（Chat / Task）</span>
+          <select id="omniDefaultMode" class="select-lang">
+            <option value="" data-i18n="optOmniModeKeep">保持页面当前模式</option>
+            <option value="chat" data-i18n="optOmniModeChat">Chat（常规对话）</option>
+            <option value="task" data-i18n="optOmniModeTask">Task（Agent 任务模式）</option>
+          </select>
+        </label>
+        <label class="field">
+          <span data-i18n="lblOmniDefaultThinking">派单默认思考强度（Thinking level）</span>
+          <select id="omniDefaultThinkingLevel" class="select-lang">
+            <option value="" data-i18n="optOmniThinkingKeep">保持当前思考档位</option>
+            <option value="low" data-i18n="optOmniThinkingLow">Low（快速高效）</option>
+            <option value="medium" data-i18n="optOmniThinkingMedium">Medium（均衡深度）</option>
+            <option value="high" data-i18n="optOmniThinkingHigh">High（极深彻底）</option>
+          </select>
+        </label>
+      </div>
+      <label class="field">
+        <span data-i18n="lblOmniDefaultModel">派单默认模型（可选）</span>
+        <input type="text" id="omniDefaultModel" maxlength="80" placeholder="留空不切换，如 Carbon、Neon、Hydrogen、Auto" data-i18n-placeholder="phOmniDefaultModel" />
+      </label>
       <div class="inline-field">
         <label class="field">
           <span data-i18n="lblOmniMaxTabs">最大并行标签页数</span>

@@ -706,6 +706,251 @@ function runTests(test) {
       globalThis.fetch = prevFetch;
     }
   });
+
+  test('Gemini 4 UI: switches Chat/Task mode, selects Carbon/Neon/Hydrogen & Thinking level (Low/Medium/High), and clicks arrow_upward ↑ send button', async () => {
+    // 1. Verify model matching & composite spec parser against Gemini 4 menu items
+    assert.ok(D.scoreModelMatch('Code & complex work', 'Code & complex work 4 Carbon', 'Carbon') >= 78);
+    assert.ok(D.scoreModelMatch('Code & complex work', 'Code & complex work 4 Carbon', '4 Carbon') >= 78);
+    assert.ok(D.scoreModelMatch('Code & complex work', 'Code & complex work 4 Carbon', 'Pro') >= 85);
+    assert.ok(D.scoreModelMatch('Deeper analysis', 'Deeper analysis 4 Neon', 'Neon') >= 78);
+    assert.ok(D.scoreModelMatch('Deeper analysis', 'Deeper analysis 4 Neon', 'Thinking') >= 85);
+    assert.ok(D.scoreModelMatch('Everyday help', 'Everyday help 4 Hydrogen', 'Hydrogen') >= 78);
+    assert.ok(D.scoreModelMatch('Everyday help', 'Everyday help 4 Hydrogen', 'Fast') >= 85);
+    assert.ok(D.scoreModelMatch('Auto', 'Auto Adapts to your needs', 'Auto') >= 95);
+    // "Thinking" must NEVER accidentally match the "Thinking level ▸" submenu trigger
+    assert.strictEqual(D.scoreModelMatch('Thinking level', 'Thinking level', 'Thinking'), 0);
+
+    const parsed = D.parseDispatchExecutionSpec({ model: 'Task / Carbon:High' });
+    assert.strictEqual(parsed.mode, 'task');
+    assert.strictEqual(parsed.model, 'Carbon');
+    assert.strictEqual(parsed.thinkingLevel, 'high');
+
+    // 2. Simulate full Gemini 4 landing DOM: Chat|Task pills, Carbon^ dropdown + Thinking level flyout, and arrow_upward ↑ send button
+    let activeMode = 'chat';
+    let activeModel = 'Hydrogen';
+    let activeThinkingLevel = 'low';
+    let menuOpen = false;
+    let submenuOpen = false;
+    let submittedPrompt = '';
+    let stopVisible = false;
+    const bgCalls = [];
+
+    const modeGroup = makeSimpleElement('DIV', { className: 'mode-pill-group' });
+    const chatPill = makeSimpleElement('BUTTON', {
+      textContent: 'Chat',
+      innerText: 'Chat',
+      attrs: { 'aria-pressed': 'true' },
+      onclick() {
+        activeMode = 'chat';
+        chatPill.setAttribute('aria-pressed', 'true');
+        taskPill.setAttribute('aria-pressed', 'false');
+      }
+    });
+    const taskPill = makeSimpleElement('BUTTON', {
+      textContent: 'Task',
+      innerText: 'Task',
+      attrs: { 'aria-pressed': 'false' },
+      onclick() {
+        activeMode = 'task';
+        taskPill.setAttribute('aria-pressed', 'true');
+        chatPill.setAttribute('aria-pressed', 'false');
+      }
+    });
+    modeGroup.appendChild(chatPill);
+    modeGroup.appendChild(taskPill);
+
+    const modelTrigger = makeSimpleElement('BUTTON', {
+      className: 'input-area-switch',
+      textContent: 'Hydrogen ^',
+      innerText: 'Hydrogen ^',
+      attrs: { 'aria-haspopup': 'menu', 'data-test-id': 'bard-mode-menu-button' },
+      onclick() {
+        menuOpen = !menuOpen;
+        if (!menuOpen) submenuOpen = false;
+      }
+    });
+
+    const optHydrogen = makeSimpleElement('BUTTON', {
+      className: 'mat-mdc-menu-item',
+      innerText: 'Everyday help\n4 Hydrogen',
+      textContent: 'Everyday help 4 Hydrogen',
+      attrs: { role: 'menuitemradio' },
+      onclick() {
+        activeModel = 'Hydrogen';
+        modelTrigger.innerText = 'Hydrogen ^';
+        modelTrigger.textContent = 'Hydrogen ^';
+        menuOpen = false;
+        submenuOpen = false;
+      }
+    });
+    const optCarbon = makeSimpleElement('BUTTON', {
+      className: 'mat-mdc-menu-item',
+      innerText: 'Code & complex work\n4 Carbon',
+      textContent: 'Code & complex work 4 Carbon',
+      attrs: { role: 'menuitemradio' },
+      onclick() {
+        activeModel = 'Carbon';
+        modelTrigger.innerText = 'Carbon ^';
+        modelTrigger.textContent = 'Carbon ^';
+        menuOpen = false;
+        submenuOpen = false;
+      }
+    });
+    const optThinkingTrigger = makeSimpleElement('BUTTON', {
+      className: 'mat-mdc-menu-item',
+      innerText: 'Thinking level\n▸',
+      textContent: 'Thinking level ▸',
+      attrs: { role: 'menuitem' },
+      onclick() {
+        submenuOpen = true;
+      }
+    });
+    const optThinkLow = makeSimpleElement('BUTTON', {
+      className: 'mat-mdc-menu-item',
+      innerText: 'Low\nFast and efficient',
+      textContent: 'Low Fast and efficient',
+      attrs: { role: 'menuitemradio' },
+      onclick() {
+        activeThinkingLevel = 'low';
+        menuOpen = false;
+        submenuOpen = false;
+      }
+    });
+    const optThinkHigh = makeSimpleElement('BUTTON', {
+      className: 'mat-mdc-menu-item',
+      innerText: 'High\nExtra thorough',
+      textContent: 'High Extra thorough',
+      attrs: { role: 'menuitemradio' },
+      onclick() {
+        activeThinkingLevel = 'high';
+        menuOpen = false;
+        submenuOpen = false;
+      }
+    });
+
+    const menuOverlay = makeSimpleElement('DIV', {
+      className: 'cdk-overlay-pane',
+      querySelectorAll() {
+        if (!menuOpen) return [];
+        const list = [optHydrogen, optCarbon, optThinkingTrigger];
+        if (submenuOpen) list.push(optThinkLow, optThinkHigh);
+        return list;
+      }
+    });
+
+    // Composer with '+' button, editor, modelTrigger, mic button, and blue ↑ arrow_upward button (without 'send-button' class!)
+    const composerBox = makeSimpleElement('DIV', { className: 'text-input-field composer' });
+    const plusBtn = makeSimpleElement('BUTTON', { attrs: { 'aria-label': 'Add files' }, textContent: '+' });
+    const editor = makeSimpleElement('DIV', {
+      className: 'ql-editor textarea new-input-ui',
+      attrs: { contenteditable: 'true', role: 'textbox' }
+    });
+    const micBtn = makeSimpleElement('BUTTON', { attrs: { 'aria-label': 'Microphone' } });
+    const arrowIcon = makeSimpleElement('SPAN', { className: 'google-symbols', textContent: 'arrow_upward' });
+    const upArrowSendBtn = makeSimpleElement('BUTTON', {
+      className: 'gds-icon-btn primary-circle',
+      onclick() {
+        submittedPrompt = editor.textContent;
+        editor.textContent = '';
+        editor.innerText = '';
+        stopVisible = true;
+        win.location.href = 'https://gemini.google.com/app/gemini4_task_01';
+      }
+    });
+    upArrowSendBtn.appendChild(arrowIcon);
+    composerBox.appendChild(plusBtn);
+    composerBox.appendChild(editor);
+    composerBox.appendChild(modelTrigger);
+    composerBox.appendChild(micBtn);
+    composerBox.appendChild(upArrowSendBtn);
+
+    const stopBtn = makeSimpleElement('BUTTON', {
+      className: 'stop-button',
+      attrs: { 'aria-label': 'Stop response' }
+    });
+
+    const doc = {
+      nodeType: 9,
+      title: 'Gemini',
+      createElement: (t) => makeSimpleElement(t),
+      createTextNode: (txt) => ({ nodeType: 3, textContent: txt }),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'insertText') {
+          editor.textContent = val;
+          editor.innerText = val;
+          return true;
+        }
+        return false;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes('cdk-overlay-backdrop')) return [];
+        return [];
+      },
+      body: {
+        nodeType: 1,
+        querySelectorAll(sel) {
+          const out = [];
+          if (sel.includes('cdk-overlay-pane') && menuOpen) out.push(menuOverlay);
+          if (sel.includes('ql-editor') || sel.includes('contenteditable')) out.push(editor);
+          if (sel.includes('bard-mode-menu-button') || sel.includes('input-area-switch')) out.push(modelTrigger);
+          if (sel.includes('google-symbols')) out.push(arrowIcon);
+          if (sel.includes('stop-button') && stopVisible) out.push(stopBtn);
+          if (sel.startsWith('button,')) {
+            out.push(plusBtn, modelTrigger, micBtn, upArrowSendBtn, chatPill, taskPill);
+          }
+          return out;
+        }
+      }
+    };
+
+    const win = {
+      location: { href: 'https://gemini.google.com/app', hostname: 'gemini.google.com' },
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', backgroundColor: 'transparent' })
+    };
+
+    const mockEngine = {
+      stats: { allowCount: 0, continueCount: 0 },
+      settings: { idleSettleMs: 1200 },
+      circuitBreaker: { tripped: false },
+      isGenerating: false,
+      get detectedModel() {
+        return activeModel;
+      },
+      logs: [],
+      addLog(m) { this.logs.push(m); },
+      scan() {}
+    };
+
+    const bridge = createOmniContentBridge({
+      doc,
+      win,
+      engine: mockEngine,
+      sendToBackground(msg, cb) {
+        bgCalls.push(msg.type);
+        if (cb) cb({ ok: true });
+      }
+    });
+
+    assert.strictEqual(bridge.getTabStatus().detected_mode, 'chat');
+
+    const res = await bridge.dispatchTask({
+      task_id: 'gwt_g4_01',
+      use_mention: false,
+      model: 'Task / Carbon:High',
+      prompt: '这是一条连通性测试。请只回复四个字符：pong'
+    });
+
+    assert.strictEqual(res.accepted, true, `Gemini 4 dispatch failed: ${JSON.stringify(res)}`);
+    assert.strictEqual(activeMode, 'task', 'must autonomously switch from Chat to Task mode');
+    assert.strictEqual(activeModel, 'Carbon', 'must autonomously switch model to 4 Carbon');
+    assert.strictEqual(activeThinkingLevel, 'high', 'must open Thinking level submenu and select High');
+    assert.strictEqual(submittedPrompt, '这是一条连通性测试。请只回复四个字符：pong', 'must click arrow_upward ↑ send button');
+    assert.ok(bgCalls.includes('GMAH_MAIN_WORLD_EDITOR'), 'must execute MAIN-world editor sync');
+    assert.strictEqual(bridge.getTabStatus().detected_mode, 'task');
+    bridge.destroy();
+  });
 }
 
 module.exports = { runTests };

@@ -18,17 +18,20 @@
   ];
 
   const MODEL_PRESETS = [
+    'Carbon',
+    'Neon',
+    'Hydrogen',
+    'Auto',
     'Pro',
     'Thinking',
-    'Fast',
-    '2.5 Pro',
-    '2.5 Flash'
+    'Fast'
   ];
 
   const MODEL_ALIAS_GROUPS = [
-    ['fast', '快速', '高速'],
-    ['thinking', '思考', '思考模式', '思考モード', '深度思考'],
-    ['pro']
+    ['fast', 'flash', 'hydrogen', '4 hydrogen', 'everyday help', '快速', '高速', '日常帮助', '日常協助'],
+    ['thinking', 'neon', '4 neon', 'deeper analysis', '思考', '思考模式', '思考モード', '深度思考', '深度分析', '深入分析'],
+    ['pro', 'carbon', '4 carbon', 'code & complex work', '代码与复杂工作', '程式碼與複雜工作'],
+    ['auto', '自动', '自動']
   ];
 
   const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja'];
@@ -83,6 +86,9 @@
     omniBrowserName: 'chrome-gemini',
     omniToken: '',
     omniDefaultMcpApp: 'm2f',
+    omniDefaultMode: '',
+    omniDefaultModel: '',
+    omniDefaultThinkingLevel: '',
     omniMaxParallelTabs: 3,
     omniAutoOpenTabs: true,
 
@@ -748,6 +754,17 @@
       phOmniBrowserName: '小写字母/数字/连字符，如 chrome-gemini',
       lblOmniDefaultMcp: '默认开头触发的 @MCP 应用名',
       phOmniDefaultMcp: '例如 m2f 或 omni-mcp（无需填 @）',
+      lblOmniDefaultMode: '派单默认模式（Chat / Task）',
+      optOmniModeKeep: '保持页面当前模式',
+      optOmniModeChat: 'Chat（常规对话）',
+      optOmniModeTask: 'Task（Agent 任务模式）',
+      lblOmniDefaultModel: '派单默认模型（可选）',
+      phOmniDefaultModel: '留空不切换，如 Carbon、Neon、Hydrogen、Auto',
+      lblOmniDefaultThinking: '派单默认思考强度（Thinking level）',
+      optOmniThinkingKeep: '保持当前思考档位',
+      optOmniThinkingLow: 'Low（快速高效）',
+      optOmniThinkingMedium: 'Medium（均衡深度）',
+      optOmniThinkingHigh: 'High（极深彻底）',
       lblOmniMaxTabs: '最大并行标签页数',
       lblOmniAutoOpen: '空闲标签页不足或有草稿时后台自动新建 /app 标签页',
       lblOmniToken: '配对令牌 / 静态 Bearer Token（一键配对后自动填入）',
@@ -1047,6 +1064,17 @@
       phOmniBrowserName: '小寫字母/數字/連字號，如 chrome-gemini',
       lblOmniDefaultMcp: '預設開頭觸發的 @MCP 應用名',
       phOmniDefaultMcp: '例如 m2f 或 omni-mcp（無需填 @）',
+      lblOmniDefaultMode: '派單預設模式（Chat / Task）',
+      optOmniModeKeep: '保持頁面目前模式',
+      optOmniModeChat: 'Chat（一般對話）',
+      optOmniModeTask: 'Task（Agent 任務模式）',
+      lblOmniDefaultModel: '派單預設模型（可選）',
+      phOmniDefaultModel: '留空不切換，如 Carbon、Neon、Hydrogen、Auto',
+      lblOmniDefaultThinking: '派單預設思考強度（Thinking level）',
+      optOmniThinkingKeep: '保持目前思考檔位',
+      optOmniThinkingLow: 'Low（快速高效）',
+      optOmniThinkingMedium: 'Medium（均衡深度）',
+      optOmniThinkingHigh: 'High（極深徹底）',
       lblOmniMaxTabs: '最大並行分頁數',
       lblOmniAutoOpen: '空閒分頁不足或有草稿時背景自動新建 /app 分頁',
       lblOmniToken: '配對權杖 / 靜態 Bearer Token（一鍵配對後自動填入）',
@@ -1346,6 +1374,17 @@
       phOmniBrowserName: 'lowercase letters/digits/hyphens, e.g. chrome-gemini',
       lblOmniDefaultMcp: 'Default @MCP App Mention Name',
       phOmniDefaultMcp: 'e.g. m2f or omni-mcp (without @)',
+      lblOmniDefaultMode: 'Default Dispatch Mode (Chat / Task)',
+      optOmniModeKeep: 'Keep Current Page Mode',
+      optOmniModeChat: 'Chat Mode',
+      optOmniModeTask: 'Task Mode',
+      lblOmniDefaultModel: 'Default Dispatch Model (optional)',
+      phOmniDefaultModel: 'Blank = keep current, e.g. Carbon, Neon, Hydrogen, Auto',
+      lblOmniDefaultThinking: 'Default Thinking Level',
+      optOmniThinkingKeep: 'Keep Current Thinking Level',
+      optOmniThinkingLow: 'Low (Fast & efficient)',
+      optOmniThinkingMedium: 'Medium (Balanced depth)',
+      optOmniThinkingHigh: 'High (Extra thorough)',
       lblOmniMaxTabs: 'Max Parallel Tabs',
       lblOmniAutoOpen: 'Auto-open background /app tab when idle tabs are full or have drafts',
       lblOmniToken: 'Pairing / Static Bearer Token (auto-filled on 1-click pair)',
@@ -1645,6 +1684,17 @@
       phOmniBrowserName: '小文字英数字とハイフン（例: chrome-gemini）',
       lblOmniDefaultMcp: '既定の @MCP アプリ名',
       phOmniDefaultMcp: '例: m2f または omni-mcp（@不要）',
+      lblOmniDefaultMode: '配信時の既定モード（Chat / Task）',
+      optOmniModeKeep: '現在のページモードを維持',
+      optOmniModeChat: 'Chat（通常チャット）',
+      optOmniModeTask: 'Task（タスク実行モード）',
+      lblOmniDefaultModel: '配信時の既定モデル（任意）',
+      phOmniDefaultModel: '空欄で維持（例: Carbon, Neon, Hydrogen, Auto）',
+      lblOmniDefaultThinking: '既定の思考レベル（Thinking level）',
+      optOmniThinkingKeep: '現在の思考レベルを維持',
+      optOmniThinkingLow: 'Low（高速・効率的）',
+      optOmniThinkingMedium: 'Medium（バランス）',
+      optOmniThinkingHigh: 'High（徹底思考）',
       lblOmniMaxTabs: '最大並列タブ数',
       lblOmniAutoOpen: '空きタブ不足や下書き保護時に自動で新規 /app タブを開く',
       lblOmniToken: 'ペアリング / Bearer トークン（ワンクリック連携で自動入力）',
@@ -1752,7 +1802,7 @@
   function normalizeModelName(str) {
     if (typeof str !== 'string') return '';
     return stripEdgePunctuation(str)
-      .replace(/[▾▼⌄›>]+$/g, '')
+      .replace(/[▾▼⌄▴▲⌃^▸›>]+$/g, '')
       .replace(/\b(\d+)\.0\b/g, '$1')
       .replace(/\s+/g, ' ')
       .trim();
@@ -1821,6 +1871,14 @@
     return haystack.startsWith(needle);
   }
 
+  function isThinkingLevelLabel(str) {
+    const norm = normalizeModelName(str);
+    if (!norm) return false;
+    return /^(?:thinking\s*(?:level|depth|effort|budget)|思考(?:级别|等級|强度|強度|档位|檔位|深度)|思考レベル)(?:\b|\s|$)/i.test(
+      norm
+    );
+  }
+
   /**
    * Scores how well a candidate model label matches a user's target model name.
    * Returns 0 for non-matches or upsell/promo items, and up to 100 for exact matches.
@@ -1830,6 +1888,11 @@
     const titleNorm = normalizeModelName(candidateTitle);
     const fullNorm = normalizeModelName(candidateFullText || candidateTitle);
     if (!targetNorm || (!titleNorm && !fullNorm)) return 0;
+
+    // Never treat the "Thinking level ▸" submenu trigger row as a selectable model option
+    if (isThinkingLevelLabel(titleNorm) && !isThinkingLevelLabel(targetNorm)) {
+      return 0;
+    }
 
     // Never match upsell / marketing CTAs (e.g. "Upgrade to Google AI Pro") unless the user literally typed "upgrade"
     if (
@@ -1874,16 +1937,18 @@
       return 70;
     }
 
-    // 6. Fallback against full text ONLY when title is empty (e.g. icon-only button with aria-label)
-    if (!titleNorm && fullNorm) {
-      if (fullNorm === targetNorm) return 95;
+    // 6. Match against subtitle / fullText (e.g. Gemini 4 menu items where title="Code & complex work" and subtitle="4 Carbon")
+    if (fullNorm) {
+      if (!titleNorm && fullNorm === targetNorm) return 95;
       const fullBare = stripGeminiBrandPrefix(fullNorm);
+      if (targetBare && hasWordBoundaryMatch(fullBare, targetBare)) {
+        return titleNorm ? 78 : 60;
+      }
       if (targetGroup >= 0) {
         for (const alias of MODEL_ALIAS_GROUPS[targetGroup]) {
-          if (hasWordBoundaryMatch(fullBare, alias)) return 65;
+          if (hasWordBoundaryMatch(fullBare, alias)) return titleNorm ? 72 : 65;
         }
       }
-      if (targetBare && hasWordBoundaryMatch(fullBare, targetBare)) return 60;
     }
 
     return 0;
@@ -1973,6 +2038,92 @@
   function sanitizeTokenString(raw) {
     if (typeof raw !== 'string') return '';
     return raw.replace(/[\r\n\0]/g, '').trim().slice(0, 512);
+  }
+
+  function sanitizeComposerMode(raw, fallback) {
+    if (typeof raw !== 'string') return typeof fallback === 'string' ? fallback : '';
+    const norm = raw.trim().toLowerCase();
+    if (norm === 'chat' || norm === '对话' || norm === '對話' || norm === '聊天' || norm === 'チャット') {
+      return 'chat';
+    }
+    if (norm === 'task' || norm === 'tasks' || norm === '任务' || norm === '任務' || norm === 'タスク') {
+      return 'task';
+    }
+    return '';
+  }
+
+  function sanitizeThinkingLevel(raw, fallback) {
+    if (typeof raw !== 'string') return typeof fallback === 'string' ? fallback : '';
+    const norm = raw.trim().toLowerCase();
+    if (norm === 'low' || norm === '低' || norm === 'l') return 'low';
+    if (norm === 'medium' || norm === 'med' || norm === '中' || norm === '均衡' || norm === '标准' || norm === '標準' || norm === 'm') {
+      return 'medium';
+    }
+    if (norm === 'high' || norm === '高' || norm === '深' || norm === 'h') return 'high';
+    return '';
+  }
+
+  /**
+   * Parses explicit { mode, model, thinking_level } plus compact composite strings inside `model`
+   * such as "task", "Task / Carbon:High", "chat:Hydrogen", "Carbon (Medium)", or "thinking=high".
+   */
+  function parseDispatchExecutionSpec(opts) {
+    const src = opts && typeof opts === 'object' ? opts : {};
+    let mode = sanitizeComposerMode(src.mode, '');
+    let thinkingLevel = sanitizeThinkingLevel(src.thinking_level || src.thinkingLevel, '');
+    let rawModel = typeof src.model === 'string' ? src.model.trim() : '';
+
+    if (rawModel) {
+      // Extract key=value pairs if present (e.g. "mode=task,model=Carbon,thinking=high")
+      if (/(?:^|[,;\s/])(?:mode|thinking|thinking_level|level|model)\s*=/i.test(rawModel)) {
+        let restModel = '';
+        const parts = rawModel.split(/[,;/]+/).map((p) => p.trim()).filter(Boolean);
+        for (let i = 0; i < parts.length; i++) {
+          const kv = parts[i].match(/^([a-z_]+)\s*=\s*(.+)$/i);
+          if (kv) {
+            const k = kv[1].toLowerCase();
+            const v = kv[2].trim();
+            if (k === 'mode') mode = mode || sanitizeComposerMode(v, '');
+            else if (k === 'thinking' || k === 'thinking_level' || k === 'level') {
+              thinkingLevel = thinkingLevel || sanitizeThinkingLevel(v, '');
+            } else if (k === 'model') restModel = v;
+          } else if (!restModel) {
+            restModel = parts[i];
+          }
+        }
+        rawModel = restModel;
+      }
+
+      // Extract parenthesized suffix e.g. "Carbon (High)" or "4 Carbon (Medium)"
+      const parenMatch = rawModel.match(/^(.+?)\s*\(\s*(low|medium|med|high|低|中|高)\s*\)$/i);
+      if (parenMatch) {
+        thinkingLevel = thinkingLevel || sanitizeThinkingLevel(parenMatch[2], '');
+        rawModel = parenMatch[1].trim();
+      }
+
+      // Extract slash / colon segments e.g. "task:Carbon:high", "Task / Carbon", "Carbon:High", or pure "task"
+      const tokens = rawModel.split(/\s*[:/@|]\s*/).map((s) => s.trim()).filter(Boolean);
+      const modelTokens = [];
+      for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        const asMode = sanitizeComposerMode(tok, '');
+        const asThink = sanitizeThinkingLevel(tok, '');
+        if (asMode && !mode) {
+          mode = asMode;
+        } else if (asThink && !thinkingLevel) {
+          thinkingLevel = asThink;
+        } else {
+          modelTokens.push(tok);
+        }
+      }
+      rawModel = modelTokens.join(' ').trim();
+    }
+
+    if (!mode) mode = sanitizeComposerMode(src.fallbackMode, '');
+    if (!thinkingLevel) thinkingLevel = sanitizeThinkingLevel(src.fallbackThinkingLevel, '');
+    const model = sanitizeModelName(rawModel || src.fallbackModel || '', '');
+
+    return { mode, model, thinkingLevel };
   }
 
   function mergeSettings(raw) {
@@ -2110,6 +2261,12 @@
       omniBrowserName: sanitizeBrowserName(src.omniBrowserName, DEFAULT_SETTINGS.omniBrowserName),
       omniToken: sanitizeTokenString(src.omniToken),
       omniDefaultMcpApp: sanitizeMcpAppName(src.omniDefaultMcpApp, DEFAULT_SETTINGS.omniDefaultMcpApp),
+      omniDefaultMode: sanitizeComposerMode(src.omniDefaultMode, DEFAULT_SETTINGS.omniDefaultMode),
+      omniDefaultModel: sanitizeModelName(src.omniDefaultModel, DEFAULT_SETTINGS.omniDefaultModel),
+      omniDefaultThinkingLevel: sanitizeThinkingLevel(
+        src.omniDefaultThinkingLevel,
+        DEFAULT_SETTINGS.omniDefaultThinkingLevel
+      ),
       omniMaxParallelTabs: clampNumber(
         src.omniMaxParallelTabs,
         DEFAULT_SETTINGS.omniMaxParallelTabs,
@@ -2467,6 +2624,10 @@
     sanitizeBrowserName,
     sanitizeMcpAppName,
     sanitizeTokenString,
+    sanitizeComposerMode,
+    sanitizeThinkingLevel,
+    parseDispatchExecutionSpec,
+    isThinkingLevelLabel,
     sanitizeModelName,
     normalizeModelName,
     scoreModelMatch,

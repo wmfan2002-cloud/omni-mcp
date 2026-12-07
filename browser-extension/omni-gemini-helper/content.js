@@ -248,26 +248,49 @@
 
   const SEND_BUTTON_SELECTORS = [
     'button.send-button',
+    'button.submit-button',
+    'button.composer-send-button',
+    'send-button button',
+    '.send-button-container button',
+    '.submit-button-container button',
     'button[aria-label="Send message" i]',
     'button[aria-label="Send prompt" i]',
     'button[aria-label="Send" i]',
     'button[aria-label*="Send message" i]',
     'button[aria-label*="Send prompt" i]',
+    'button[aria-label*="Send" i]',
     'button[aria-label="Submit" i]',
+    'button[aria-label*="Submit" i]',
+    'button[aria-label*="Ask Gemini" i]',
+    'button[aria-label*="Start task" i]',
+    'button[aria-label*="Run prompt" i]',
     'button[aria-label="提交"]',
+    'button[aria-label*="提交"]',
     'button[aria-label="发送"]',
     'button[aria-label="发送消息"]',
     'button[aria-label="发送提示"]',
     'button[aria-label*="发送"]',
+    'button[aria-label*="向 Gemini 提问"]',
     'button[aria-label="傳送"]',
     'button[aria-label="傳送訊息"]',
     'button[aria-label*="傳送"]',
     'button[aria-label="送信"]',
     'button[aria-label*="送信"]',
+    'button[mattooltip*="Send" i]',
+    'button[mattooltip*="Submit" i]',
+    'button[mattooltip*="发送"]',
+    'button[mattooltip*="提交"]',
     'button[data-test-id*="send-button"]',
     'button[data-test-id*="send_button"]',
+    'button[data-test-id*="submit-button"]',
+    'button[data-test-id*="submit_button"]',
+    'button[data-testid*="send-button"]',
+    'button[data-testid*="submit-button"]',
+    'button[type="submit"]',
     '[role="button"][aria-label*="Send" i]',
+    '[role="button"][aria-label*="Submit" i]',
     '[role="button"][aria-label*="发送"]',
+    '[role="button"][aria-label*="提交"]',
     '[role="button"][aria-label*="傳送"]',
     '[role="button"][aria-label*="送信"]',
     '.send-button'
@@ -1436,28 +1459,214 @@
   }
 
   const SEND_ICON_SELECTOR =
-    'mat-icon[fonticon="send"],mat-icon[data-mat-icon-name="send"],.send-icon';
+    'mat-icon[fonticon="send"],mat-icon[data-mat-icon-name="send"],mat-icon[fonticon="arrow_upward"],mat-icon[data-mat-icon-name="arrow_upward"],mat-icon[fonticon="arrow_upward_alt"],mat-icon[data-mat-icon-name="arrow_upward_alt"],mat-icon[fonticon="send_spark"],mat-icon[data-mat-icon-name="send_spark"],.send-icon';
 
-  function findSendButton(doc, win, searchRoots) {
+  const SEND_ICON_LIGATURES = new Set([
+    'send',
+    'send_spark',
+    'arrow_upward',
+    'arrow_upward_alt',
+    'north'
+  ]);
+
+  const NON_SEND_COMPOSER_RE =
+    /(?:^|[\s_-])(?:stop|pause|microphone|mic|voice|audio|dictation|live|attach|upload|add|plus|tools?|model|mode|picker|switcher|settings|menu|more|feedback|copy|share|regenerate|canvas|research)(?:[\s_-]|$)|停止|中止|暂停|暫停|麦克风|麥克風|语音|語音|上传|上傳|添加|新增|模型|模式|反馈|意見回饋/i;
+
+  const NON_SEND_ICON_LIGATURES = new Set([
+    'add',
+    'add_2',
+    'add_circle',
+    'attach_file',
+    'upload',
+    'mic',
+    'mic_none',
+    'graphic_eq',
+    'voice_chat',
+    'audio_spark',
+    'stop',
+    'stop_circle',
+    'keyboard_arrow_down',
+    'keyboard_arrow_up',
+    'expand_more',
+    'expand_less',
+    'arrow_drop_down',
+    'arrow_drop_up',
+    'tune',
+    'more_vert',
+    'more_horiz'
+  ]);
+
+  function unwrapSendCandidate(node) {
+    if (!node || node.nodeType !== 1) return null;
+    const tag = (node.tagName || '').toUpperCase();
+    if (tag === 'BUTTON') return node;
+    try {
+      if (node.shadowRoot && typeof node.shadowRoot.querySelector === 'function') {
+        const srBtn = node.shadowRoot.querySelector('button, [role="button"]');
+        if (srBtn) return srBtn;
+      }
+      if (typeof node.querySelector === 'function') {
+        const innerBtn = node.querySelector('button, [role="button"]');
+        if (innerBtn) return innerBtn;
+      }
+    } catch (_) {}
+    const anc = findClosestButtonAncestor(node);
+    return anc || node;
+  }
+
+  function isUsableSendCandidate(btn, win, doc) {
+    if (!btn || btn.nodeType !== 1) return false;
+    if (isIgnoredAncestor(btn) || isInsideHudOrNonComposer(btn)) return false;
+    if (isStopButtonElement(btn)) return false;
+    if (btn.disabled === true || btn.hidden === true) return false;
+    const cls =
+      typeof btn.className === 'string'
+        ? btn.className
+        : (btn.getAttribute && btn.getAttribute('class')) || '';
+    if (/\b(?:disabled|mat-mdc-button-disabled)\b/i.test(cls)) return false;
+    if (btn.getAttribute) {
+      if (
+        btn.getAttribute('disabled') !== null ||
+        btn.getAttribute('aria-disabled') === 'true' ||
+        btn.getAttribute('aria-hidden') === 'true' ||
+        btn.getAttribute('aria-haspopup') === 'menu' ||
+        btn.getAttribute('aria-haspopup') === 'listbox'
+      ) {
+        return false;
+      }
+      const vocab = [
+        btn.getAttribute('aria-label') || '',
+        btn.getAttribute('title') || '',
+        btn.getAttribute('mattooltip') || '',
+        btn.getAttribute('data-test-id') || '',
+        btn.getAttribute('data-testid') || '',
+        cls
+      ].join(' ');
+      if (NON_SEND_COMPOSER_RE.test(vocab)) return false;
+    }
+    if (typeof btn.closest === 'function') {
+      try {
+        if (btn.closest('user-query, model-response, .cdk-overlay-pane, [role="menu"], [role="listbox"], [role="tablist"], [role="radiogroup"], mat-button-toggle-group')) {
+          return false;
+        }
+      } catch (_) {}
+    }
+    return isElementVisible(btn, win, doc, { relaxHiddenLayout: true });
+  }
+
+  function findSendButton(doc, win, searchRoots, anchorInputEl) {
     if (!doc) return null;
     const roots = Array.isArray(searchRoots) ? searchRoots : collectSearchRoots(doc.body || doc, []);
     for (const sel of SEND_BUTTON_SELECTORS) {
       const nodes = queryAllFromRoots(roots, sel, []);
       for (const n of nodes) {
-        if (!n || isIgnoredAncestor(n)) continue;
-        if (isStopButtonElement(n)) continue;
-        if (!isElementVisible(n, win, doc, { relaxHiddenLayout: true })) continue;
-        return n;
+        const btn = unwrapSendCandidate(n);
+        if (btn && isUsableSendCandidate(btn, win, doc)) {
+          return btn;
+        }
       }
     }
+
+    // Pass 2: Material icon attribute OR ligature textContent ("send", "arrow_upward", "north", etc.)
     const iconNodes = queryAllFromRoots(roots, SEND_ICON_SELECTOR, []);
     for (const icon of iconNodes) {
       if (!icon || isIgnoredAncestor(icon)) continue;
       const btn = findClosestButtonAncestor(icon);
-      if (btn && !isIgnoredAncestor(btn) && !isStopButtonElement(btn) && isElementVisible(btn, win, doc, { relaxHiddenLayout: true })) {
+      if (btn && isUsableSendCandidate(btn, win, doc)) {
         return btn;
       }
     }
+    const symbolNodes = queryAllFromRoots(
+      roots,
+      'mat-icon, .google-symbols, .material-symbols-outlined, .material-symbols-rounded',
+      []
+    );
+    for (const sym of symbolNodes) {
+      if (!sym || isIgnoredAncestor(sym)) continue;
+      const lig = D.normalizeText(
+        (sym.getAttribute && (sym.getAttribute('fonticon') || sym.getAttribute('data-mat-icon-name'))) ||
+          sym.textContent ||
+          ''
+      );
+      if (!SEND_ICON_LIGATURES.has(lig)) continue;
+      const btn = findClosestButtonAncestor(sym);
+      if (btn && isUsableSendCandidate(btn, win, doc)) {
+        return btn;
+      }
+    }
+
+    // Pass 3: Composer-scoped rightmost action icon button when prompt input holds draft text (covers SVG-only ↑ buttons)
+    const inputEl = anchorInputEl || findPromptInput(doc, win, roots);
+    if (inputEl && readPromptInputText(inputEl).length > 0) {
+      let composerBox = null;
+      let cur = inputEl.parentElement || (inputEl.getRootNode && inputEl.getRootNode().host) || null;
+      for (let depth = 0; cur && cur.nodeType === 1 && depth < 8; depth++) {
+        const tg = (cur.tagName || '').toUpperCase();
+        if (tg === 'BODY' || tg === 'MAIN') break;
+        if (typeof cur.querySelector === 'function') {
+          try {
+            if (cur.querySelector('user-query, model-response')) break;
+            const btns = cur.querySelectorAll('button, [role="button"]');
+            if (btns && btns.length >= 2) {
+              composerBox = cur;
+              if (/\b(?:text-input-field|input-area|composer)\b/i.test(String(cur.className || '')) || tg === 'INPUT-AREA-V2') {
+                break;
+              }
+            }
+          } catch (_) {}
+        }
+        cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+      }
+
+      if (composerBox && typeof composerBox.querySelectorAll === 'function') {
+        let rawBtns = [];
+        try {
+          rawBtns = Array.from(composerBox.querySelectorAll('button, [role="button"]'));
+        } catch (_) {
+          rawBtns = [];
+        }
+        const trailingCandidates = [];
+        for (let i = 0; i < rawBtns.length; i++) {
+          const b = rawBtns[i];
+          if (!isUsableSendCandidate(b, win, doc)) continue;
+          if (hasDropdownArrowIcon(b)) continue;
+          let blockedIcon = false;
+          if (typeof b.querySelectorAll === 'function') {
+            try {
+              const icons = b.querySelectorAll('mat-icon, .google-symbols, .material-symbols-outlined, .material-symbols-rounded');
+              for (let k = 0; k < icons.length; k++) {
+                const iconTxt = D.normalizeText(
+                  (icons[k].getAttribute && (icons[k].getAttribute('fonticon') || icons[k].getAttribute('data-mat-icon-name'))) ||
+                    icons[k].textContent ||
+                    ''
+                );
+                if (NON_SEND_ICON_LIGATURES.has(iconTxt)) {
+                  blockedIcon = true;
+                  break;
+                }
+              }
+            } catch (_) {}
+          }
+          if (blockedIcon) continue;
+          const visLabel = D.normalizeText(getElementLabel(b)).replace(/[↑➤→⬆]/g, '').trim();
+          if (visLabel === '+' || visLabel === 'chat' || visLabel === 'task' || visLabel.length > 6) continue;
+          let isAfterInput = true;
+          if (typeof inputEl.compareDocumentPosition === 'function') {
+            try {
+              const pos = inputEl.compareDocumentPosition(b);
+              if (pos & 2) isAfterInput = false; // DOCUMENT_POSITION_PRECEDING (e.g. left '+' button)
+            } catch (_) {}
+          }
+          if (isAfterInput) {
+            trailingCandidates.push(b);
+          }
+        }
+        if (trailingCandidates.length > 0) {
+          return trailingCandidates[trailingCandidates.length - 1];
+        }
+      }
+    }
+
     return null;
   }
 
@@ -1823,6 +2032,13 @@
   ]);
 
   const KNOWN_MODEL_NAME_HINTS = [
+    'carbon',
+    'neon',
+    'hydrogen',
+    'auto',
+    'everyday help',
+    'deeper analysis',
+    'code & complex work',
     'pro',
     'fast',
     'thinking',
@@ -2033,7 +2249,7 @@
     let s = raw
       .replace(/[\u200B-\u200D\uFEFF]/g, '')
       .replace(/\s+/g, ' ')
-      .replace(/[▾▼⌄›>]+$/g, '')
+      .replace(/[▾▼⌄▴▲⌃^▸›>]+$/g, '')
       .trim();
     if (!s) return '';
 
@@ -2106,7 +2322,15 @@
       const icons = el.querySelectorAll('mat-icon, .material-symbols-outlined, .material-symbols-rounded, .google-symbols');
       for (let i = 0; i < icons.length; i++) {
         const txt = D.normalizeText(icons[i].textContent || '');
-        if (txt === 'keyboard_arrow_down' || txt === 'expand_more' || txt === 'arrow_drop_down' || txt === 'unfold_more') {
+        if (
+          txt === 'keyboard_arrow_down' ||
+          txt === 'keyboard_arrow_up' ||
+          txt === 'expand_more' ||
+          txt === 'expand_less' ||
+          txt === 'arrow_drop_down' ||
+          txt === 'arrow_drop_up' ||
+          txt === 'unfold_more'
+        ) {
           return true;
         }
       }
@@ -6530,6 +6754,7 @@
             if (canRunScanInCurrentVisibility()) {
               runScanAndSchedule();
             }
+            notifyOmniTick(msg.source || 'port_tick');
             try {
               if (bgPort === port) port.postMessage({ type: 'GMAH_TAB_PONG', ts: Date.now() });
             } catch (_) {
@@ -6585,9 +6810,6 @@
       }
     }
 
-    connectBackgroundPort();
-    syncBackgroundKeepaliveLock();
-
     const omniTickListeners = new Set();
     window.__GMAH_ACTIVE_RUNTIME__ = {
       engine,
@@ -6604,6 +6826,9 @@
         try { fn(source); } catch (_) {}
       }
     }
+
+    connectBackgroundPort();
+    syncBackgroundKeepaliveLock();
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     document.addEventListener('freeze', handlePageFreeze);

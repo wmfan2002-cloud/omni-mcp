@@ -73,7 +73,14 @@
       } catch (_) {}
 
       if (el.disabled === true || el.hidden === true) return { clicked: false, reason: 'disabled' };
-      if (el.getAttribute && (el.getAttribute('aria-disabled') === 'true' || el.getAttribute('aria-hidden') === 'true')) {
+      const rawCls = typeof el.className === 'string' ? el.className : '';
+      if (
+        /\b(?:disabled|mat-mdc-button-disabled)\b/i.test(rawCls) ||
+        (el.getAttribute &&
+          (el.getAttribute('disabled') !== null ||
+            el.getAttribute('aria-disabled') === 'true' ||
+            el.getAttribute('aria-hidden') === 'true'))
+      ) {
         return { clicked: false, reason: 'aria_disabled' };
       }
       if (kind === 'send') {
@@ -82,6 +89,14 @@
         if (/\bstop(?:-button)?\b/i.test(sendCls) || /\bstop\b|停止|取消生成|终止|終止|中止/i.test(sendAria)) {
           return { clicked: false, reason: 'already_sending' };
         }
+        try {
+          const liveStop = document.querySelector(
+            'button[aria-label*="Stop" i], button[aria-label*="停止"], button.stop-button, mat-icon[fonticon="stop"], mat-icon[data-mat-icon-name="stop"]'
+          );
+          if (liveStop && liveStop.offsetParent !== null) {
+            return { clicked: false, reason: 'already_sending' };
+          }
+        } catch (_) {}
       } else if (kind === 'model_trigger') {
         // Prevent double-toggling an already-opened model switcher menu
         if (el.getAttribute && el.getAttribute('aria-expanded') === 'true') {
@@ -118,15 +133,10 @@
           if (inner && !inner.disabled) target = inner;
         } else if (typeof target.querySelector === 'function') {
           const tag = (target.tagName || '').toUpperCase();
-          const cls = typeof target.className === 'string' ? target.className : '';
-          if (
-            tag === 'MAT-CHIP' ||
-            tag === 'MAT-CHIP-OPTION' ||
-            tag === 'MAT-ACTION-CHIP' ||
-            tag === 'SUGGESTION-CHIP' ||
-            /\b(suggestion-chip|follow-up-chip|mat-mdc-chip|mdc-evolution-chip)\b/i.test(cls)
-          ) {
-            const inner = target.querySelector('button, [role="button"]');
+          if (tag !== 'BUTTON') {
+            const inner = target.querySelector(
+              'button, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="option"], [role="tab"]'
+            );
             if (inner && !inner.disabled) {
               target = (inner.shadowRoot && inner.shadowRoot.querySelector('button, [role="button"]')) || inner;
             }
@@ -200,6 +210,183 @@
       return { clicked: true };
     } catch (err) {
       return { clicked: false, reason: String(err && err.message || 'exception') };
+    }
+  }
+
+  /**
+   * Self-contained MAIN-world editor filler / appender / Enter submitter.
+   * Ensures Angular Zone.js and Quill / Rich-Textarea controllers receive genuine MAIN-world
+   * InputEvent / KeyboardEvent updates even when the tab is unfocused in the background.
+   */
+  function mainWorldEditorActionByToken(token, text, mode) {
+    try {
+      if (typeof token !== 'string' || !token) return { ok: false, reason: 'invalid_token' };
+      const selector = `[data-gmah-editor-target="${token.replace(/["\\]/g, '')}"]`;
+      const visited = new Set();
+      const findInRoot = (rootNode, depth) => {
+        if (!rootNode || depth > 32 || visited.has(rootNode)) return null;
+        visited.add(rootNode);
+        if (typeof rootNode.querySelector === 'function') {
+          const direct = rootNode.querySelector(selector);
+          if (direct) return direct;
+        }
+        if (typeof rootNode.querySelectorAll === 'function') {
+          const all = rootNode.querySelectorAll('*');
+          for (let i = 0; i < all.length; i++) {
+            const sr = all[i] && all[i].shadowRoot;
+            if (sr && !visited.has(sr)) {
+              const hit = findInRoot(sr, depth + 1);
+              if (hit) return hit;
+            }
+          }
+        }
+        return null;
+      };
+
+      const el = findInRoot(document, 0);
+      if (!el || el.isConnected === false) return { ok: false, reason: 'not_found' };
+      try {
+        el.removeAttribute('data-gmah-editor-target');
+      } catch (_) {}
+
+      if (typeof el.focus === 'function') {
+        try {
+          el.focus({ preventScroll: true });
+        } catch (_) {
+          try { el.focus(); } catch (_) {}
+        }
+      }
+
+      const readText = (node) => {
+        const tg = (node.tagName || '').toUpperCase();
+        const raw = tg === 'TEXTAREA' || tg === 'INPUT' ? String(node.value || '') : String(node.innerText || node.textContent || '');
+        return raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+      };
+
+      if (mode === 'enter') {
+        const keyOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
+        for (const kt of ['keydown', 'keypress', 'keyup']) {
+          try { el.dispatchEvent(new window.KeyboardEvent(kt, keyOpts)); } catch (_) {}
+        }
+        try {
+          const form = el.closest && el.closest('form');
+          if (form && typeof form.requestSubmit === 'function') form.requestSubmit();
+        } catch (_) {}
+        return { ok: true, mode: 'enter' };
+      }
+
+      const tag = (el.tagName || '').toUpperCase();
+      const val = typeof text === 'string' ? text : '';
+
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        const nextVal =
+          mode === 'clear'
+            ? ''
+            : mode === 'append'
+              ? (String(el.value || '').trim() ? `${String(el.value || '').trim()} ${val.trim()}` : val.trim())
+              : val;
+        try {
+          const proto = tag === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+          const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+          if (desc && typeof desc.set === 'function') desc.set.call(el, nextVal);
+          else el.value = nextVal;
+        } catch (_) {
+          el.value = nextVal;
+        }
+        try {
+          el.dispatchEvent(new window.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: mode === 'clear' ? 'deleteContentBackward' : 'insertText', data: nextVal }));
+          el.dispatchEvent(new window.Event('change', { bubbles: true }));
+        } catch (_) {}
+        return { ok: true, length: readText(el).length };
+      }
+
+      if (mode === 'clear') {
+        try {
+          el.textContent = '';
+          if (el.classList && el.classList.contains('ql-editor')) {
+            const p = document.createElement('p');
+            p.appendChild(document.createElement('br'));
+            el.appendChild(p);
+            el.classList.add('ql-blank');
+          }
+          el.dispatchEvent(new window.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'deleteContentBackward', data: null }));
+          el.dispatchEvent(new window.Event('change', { bubbles: true }));
+        } catch (_) {}
+        return { ok: true, length: 0 };
+      }
+
+      if (el.classList && typeof el.classList.remove === 'function') {
+        try { el.classList.remove('ql-blank'); } catch (_) {}
+      }
+
+      if (mode === 'append') {
+        const beforeLen = readText(el).length;
+        let ok = false;
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          range.collapse(false);
+          const sel = window.getSelection();
+          if (sel) {
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+          ok = Boolean(document.execCommand('insertText', false, val));
+        } catch (_) {
+          ok = false;
+        }
+        if (!ok || readText(el).length <= beforeLen) {
+          const container = el.lastElementChild && el.lastElementChild.tagName === 'P' ? el.lastElementChild : el;
+          container.appendChild(document.createTextNode(val));
+          try {
+            el.dispatchEvent(new window.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
+            el.dispatchEvent(new window.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
+            el.dispatchEvent(new window.Event('change', { bubbles: true }));
+          } catch (_) {}
+        }
+        return { ok: true, length: readText(el).length };
+      }
+
+      // mode === 'replace'
+      let inserted = false;
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const sel = window.getSelection();
+        if (sel) {
+          sel.removeAllRanges();
+          sel.addRange(range);
+        }
+        inserted = Boolean(document.execCommand('insertText', false, val));
+      } catch (_) {
+        inserted = false;
+      }
+
+      if (!inserted || readText(el) !== val.trim()) {
+        el.textContent = '';
+        if (el.classList && el.classList.contains('ql-editor')) {
+          const p = document.createElement('p');
+          p.textContent = val;
+          el.appendChild(p);
+        } else {
+          el.textContent = val;
+        }
+        try {
+          el.dispatchEvent(new window.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
+          el.dispatchEvent(new window.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
+          el.dispatchEvent(new window.Event('change', { bubbles: true }));
+        } catch (_) {}
+      }
+
+      try {
+        const lastCh = val.slice(-1) || '@';
+        el.dispatchEvent(new window.KeyboardEvent('keydown', { key: lastCh, bubbles: true, composed: true }));
+        el.dispatchEvent(new window.KeyboardEvent('keyup', { key: lastCh, bubbles: true, composed: true }));
+      } catch (_) {}
+
+      return { ok: true, length: readText(el).length };
+    } catch (err) {
+      return { ok: false, reason: String((err && err.message) || 'exception') };
     }
   }
 
@@ -570,6 +757,48 @@
             world: 'MAIN',
             func: mainWorldClickByToken,
             args: [token, Number(attempt) || 2, typeof kind === 'string' ? kind : '']
+          },
+          (results) => {
+            const err = api.runtime && api.runtime.lastError;
+            if (typeof sendResponse === 'function') {
+              if (err) {
+                sendResponse({ ok: false, error: err.message || 'execute_failed' });
+              } else {
+                const payload = Array.isArray(results) && results[0] ? results[0].result : null;
+                sendResponse({ ok: true, result: payload });
+              }
+            }
+          }
+        );
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {
+            if (typeof sendResponse === 'function') sendResponse({ ok: false, error: 'rejected' });
+          });
+        }
+      } catch (_) {
+        if (typeof sendResponse === 'function') sendResponse({ ok: false, error: 'exception' });
+      }
+    }
+
+    function executeMainWorldEditor(tabId, token, text, mode, sendResponse) {
+      if (
+        !api ||
+        !api.scripting ||
+        typeof api.scripting.executeScript !== 'function' ||
+        typeof tabId !== 'number' ||
+        typeof token !== 'string' ||
+        !token
+      ) {
+        if (typeof sendResponse === 'function') sendResponse({ ok: false, reason: 'unavailable' });
+        return;
+      }
+      try {
+        const res = api.scripting.executeScript(
+          {
+            target: { tabId },
+            world: 'MAIN',
+            func: mainWorldEditorActionByToken,
+            args: [token, typeof text === 'string' ? text : '', typeof mode === 'string' ? mode : 'replace']
           },
           (results) => {
             const err = api.runtime && api.runtime.lastError;
@@ -1078,6 +1307,9 @@
       } else if (msg.type === 'GMAH_MAIN_WORLD_CLICK' && typeof tabId === 'number') {
         executeMainWorldClick(tabId, msg.token, msg.attempt, sendResponse, msg.kind);
         return true;
+      } else if (msg.type === 'GMAH_MAIN_WORLD_EDITOR' && typeof tabId === 'number') {
+        executeMainWorldEditor(tabId, msg.token, msg.text, msg.mode, sendResponse);
+        return true;
       } else if (msg.type === 'GMAH_TAB_KEEPALIVE' && typeof tabId === 'number') {
         withLoadedSettings(() => {
           applyDiscardProtection(tabId, tabUrl);
@@ -1160,6 +1392,8 @@
           });
         } else if (msg.type === 'GMAH_MAIN_WORLD_CLICK') {
           executeMainWorldClick(tabId, msg.token, msg.attempt, null, msg.kind);
+        } else if (msg.type === 'GMAH_MAIN_WORLD_EDITOR') {
+          executeMainWorldEditor(tabId, msg.token, msg.text, msg.mode, null);
         } else if (msg.type === 'GMAH_STALL_ALERT') {
           showStallNotification(tabId, msg);
         } else if (msg.type === 'GMAH_STALL_CLEAR') {

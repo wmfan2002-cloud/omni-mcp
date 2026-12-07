@@ -7,7 +7,7 @@
 
   const STORAGE_KEY = (D && D.STORAGE_KEY) || 'gmah_settings_v1';
   const PAIRING_STORAGE_KEY = 'gmah_omni_pairing_v1';
-  const EXTENSION_VERSION = '2.3.1';
+  const EXTENSION_VERSION = '2.3.2';
   const WS_HEARTBEAT_MS = 18000;
   const DISPATCH_STAGGER_MS = 650;
   const NEW_TAB_READY_TIMEOUT_MS = 14000;
@@ -618,7 +618,10 @@
           mcp_app:
             typeof params.mcp_app === 'string' && params.mcp_app.trim()
               ? params.mcp_app.trim().replace(/^@+/, '')
-              : settings.omniDefaultMcpApp || ''
+              : settings.omniDefaultMcpApp || '',
+          default_mode: settings.omniDefaultMode || '',
+          default_model: settings.omniDefaultModel || '',
+          default_thinking_level: settings.omniDefaultThinkingLevel || ''
         });
         const resp = await sendTabMessage(
           targetTabId,

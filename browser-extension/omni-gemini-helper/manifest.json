@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Omni-MCP Gemini Parallel Helper",
-  "version": "2.3.1",
-  "description": "Omni-MCP 配套 Gemini 网页端并行开发助手 v2.3.1（基于 KenEasy v2.2）：支持本地 Coding Agent 多标签页并行派单、自动触发 @MCP 标签、自动始终允许与后台防休眠。",
+  "version": "2.3.2",
+  "description": "Omni-MCP 配套 Gemini 网页端并行开发助手 v2.3.2（基于 KenEasy v2.2）：支持 Chat/Task 模式、Gemini 4 模型与思考档位切换、自动 @MCP 标签与后台防休眠。",
   "permissions": [
     "storage",
     "tabs",

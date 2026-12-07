@@ -44,6 +44,7 @@ type TabInfo struct {
 	Busy           bool   `json:"busy"`
 	HasDraft       bool   `json:"has_draft"`
 	ActiveTaskID   string `json:"active_task_id,omitempty"`
+	DetectedMode   string `json:"detected_mode,omitempty"`
 	DetectedModel  string `json:"detected_model,omitempty"`
 	BreakerTripped bool   `json:"breaker_tripped,omitempty"`
 	BreakerReason  string `json:"breaker_reason,omitempty"`
@@ -72,7 +73,9 @@ type DispatchSpec struct {
 	UseMention    *bool  `json:"use_mention,omitempty"`
 	TabID         int    `json:"tab_id,omitempty"`
 	NewTab        bool   `json:"new_tab,omitempty"`
+	Mode          string `json:"mode,omitempty"`
 	Model         string `json:"model,omitempty"`
+	ThinkingLevel string `json:"thinking_level,omitempty"`
 	CheckpointKey string `json:"checkpoint_key,omitempty"`
 	WorkspacePath string `json:"workspace_path,omitempty"`
 }
@@ -87,7 +90,9 @@ type TaskSnapshot struct {
 	ConversationID  string     `json:"conversation_id,omitempty"`
 	ConversationURL string     `json:"conversation_url,omitempty"`
 	MCPApp          string     `json:"mcp_app,omitempty"`
+	Mode            string     `json:"mode,omitempty"`
 	Model           string     `json:"model,omitempty"`
+	ThinkingLevel   string     `json:"thinking_level,omitempty"`
 	CheckpointKey   string     `json:"checkpoint_key,omitempty"`
 	WorkspacePath   string     `json:"workspace_path,omitempty"`
 	PromptPreview   string     `json:"prompt_preview,omitempty"`
@@ -152,7 +157,9 @@ type dispatchRPCParams struct {
 	UseMention    bool   `json:"use_mention"`
 	TabID         int    `json:"tab_id,omitempty"`
 	NewTab        bool   `json:"new_tab,omitempty"`
+	Mode          string `json:"mode,omitempty"`
 	Model         string `json:"model,omitempty"`
+	ThinkingLevel string `json:"thinking_level,omitempty"`
 	CheckpointKey string `json:"checkpoint_key,omitempty"`
 	WorkspacePath string `json:"workspace_path,omitempty"`
 }
@@ -664,7 +671,9 @@ func (m *Manager) Dispatch(ctx context.Context, spec DispatchSpec) (TaskSnapshot
 			State:         "pending",
 			TabID:         spec.TabID,
 			MCPApp:        mcpApp,
+			Mode:          strings.TrimSpace(spec.Mode),
 			Model:         strings.TrimSpace(spec.Model),
+			ThinkingLevel: strings.TrimSpace(spec.ThinkingLevel),
 			CheckpointKey: strings.TrimSpace(spec.CheckpointKey),
 			WorkspacePath: strings.TrimSpace(spec.WorkspacePath),
 			PromptPreview: clipUTF8(oneLine(prompt), 180),
@@ -690,7 +699,9 @@ func (m *Manager) Dispatch(ctx context.Context, spec DispatchSpec) (TaskSnapshot
 		UseMention:    useMention,
 		TabID:         spec.TabID,
 		NewTab:        spec.NewTab,
+		Mode:          strings.TrimSpace(spec.Mode),
 		Model:         strings.TrimSpace(spec.Model),
+		ThinkingLevel: strings.TrimSpace(spec.ThinkingLevel),
 		CheckpointKey: strings.TrimSpace(spec.CheckpointKey),
 		WorkspacePath: strings.TrimSpace(spec.WorkspacePath),
 	}, &rpcRes)

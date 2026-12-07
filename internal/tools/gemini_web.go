@@ -30,7 +30,9 @@ type geminiWebTaskInput struct {
 	UseMention    *bool  `json:"use_mention"`
 	TabID         int    `json:"tab_id"`
 	NewTab        bool   `json:"new_tab"`
+	Mode          string `json:"mode"`
 	Model         string `json:"model"`
+	ThinkingLevel string `json:"thinking_level"`
 	CheckpointKey string `json:"checkpoint_key"`
 	WorkspacePath string `json:"workspace_path"`
 }
@@ -45,7 +47,9 @@ type geminiWebArgs struct {
 	UseMention       *bool                `json:"use_mention"`
 	TabID            int                  `json:"tab_id"`
 	NewTab           bool                 `json:"new_tab"`
+	Mode             string               `json:"mode"`
 	Model            string               `json:"model"`
+	ThinkingLevel    string               `json:"thinking_level"`
 	CheckpointKey    string               `json:"checkpoint_key"`
 	WorkspacePath    string               `json:"workspace_path"`
 	Tasks            []geminiWebTaskInput `json:"tasks"`
@@ -68,7 +72,9 @@ func (t *geminiWebTool) Definition() mcp.ToolDef {
 			"checkpoint_key": strProp("可选：要求网页版 Gemini 完工后写入的 omni-mcp checkpoint key，便于结构化验收"),
 			"tab_id":         intProp("可选：指定复用的浏览器 tab_id（留空自动分配空闲无草稿标签页或后台新建）", 0, 0),
 			"new_tab":        boolProp("强制在后台新建独立 Gemini 对话标签页执行（多任务并行推荐 true）"),
-			"model":          strProp("可选：指定网页端切换的目标模型（如 Pro、Thinking、Fast、2.5 Pro）"),
+			"mode":           enumProp("可选：切换网页端模式 chat（对话）| task（Agent 任务模式）", "chat", "task"),
+			"model":          strProp("可选：切换目标模型（如 Carbon、Neon、Hydrogen、Auto、Pro、Thinking、Fast，也支持复合写法如 Task/Carbon:High）"),
+			"thinking_level": enumProp("可选：切换思考强度档位 low | medium | high", "low", "medium", "high"),
 			"raw_prompt":     boolProp("为 true 时按原样发送 prompt，不包裹并行子任务契约头（默认 false）"),
 		},
 		"required":             []string{"prompt"},
@@ -91,7 +97,9 @@ func (t *geminiWebTool) Definition() mcp.ToolDef {
 			"checkpoint_key":     strProp("要求网页版 Gemini 完工后保存进度的 checkpoint key"),
 			"tab_id":             intProp("可选：指定浏览器 tab_id", 0, 0),
 			"new_tab":            boolProp("强制在后台新建 Gemini 标签页"),
-			"model":              strProp("可选：目标模型名（如 Pro、Thinking、Fast）"),
+			"mode":               enumProp("可选：网页端对话模式 chat（对话）| task（Agent 任务模式）", "chat", "task"),
+			"model":              strProp("可选：目标模型名（如 Carbon、Neon、Hydrogen、Auto、Pro、Thinking、Fast，或复合写法 Task/Carbon:High）"),
+			"thinking_level":     enumProp("可选：思考强度档位 low | medium | high", "low", "medium", "high"),
 			"raw_prompt":         boolProp("为 true 时不附加并行子任务契约说明"),
 			"tasks":              arrProp("action=dispatch 批量并行模式：一次并发派发最多 8 个独立子任务到不同 Gemini 标签页", taskItemSchema),
 			"task_id":            strProp("action=wait/cancel/status 时指定的单个任务 ID"),
@@ -186,6 +194,9 @@ func (t *geminiWebTool) handleStatus(ctx context.Context, a geminiWebArgs) (*mcp
 				if tb.BreakerTripped {
 					flags = append(flags, "已熔断")
 				}
+				if tb.DetectedMode != "" {
+					flags = append(flags, "模式:"+strings.ToUpper(tb.DetectedMode[:1])+tb.DetectedMode[1:])
+				}
 				if tb.DetectedModel != "" {
 					flags = append(flags, "模型:"+tb.DetectedModel)
 				}
@@ -233,6 +244,14 @@ func (t *geminiWebTool) handleDispatch(ctx context.Context, a geminiWebArgs) (*m
 			if model == "" {
 				model = a.Model
 			}
+			mode := strings.TrimSpace(item.Mode)
+			if mode == "" {
+				mode = a.Mode
+			}
+			thinkingLevel := strings.TrimSpace(item.ThinkingLevel)
+			if thinkingLevel == "" {
+				thinkingLevel = a.ThinkingLevel
+			}
 			newTab := item.NewTab || a.NewTab || (len(a.Tasks) > 1 && item.TabID == 0)
 			label := strings.TrimSpace(item.Label)
 			if label == "" {
@@ -247,7 +266,9 @@ func (t *geminiWebTool) handleDispatch(ctx context.Context, a geminiWebArgs) (*m
 				UseMention:    useMention,
 				TabID:         item.TabID,
 				NewTab:        newTab,
+				Mode:          mode,
 				Model:         model,
+				ThinkingLevel: thinkingLevel,
 				CheckpointKey: item.CheckpointKey,
 				WorkspacePath: item.WorkspacePath,
 			})
@@ -265,7 +286,9 @@ func (t *geminiWebTool) handleDispatch(ctx context.Context, a geminiWebArgs) (*m
 			UseMention:    a.UseMention,
 			TabID:         a.TabID,
 			NewTab:        a.NewTab,
+			Mode:          a.Mode,
 			Model:         a.Model,
+			ThinkingLevel: a.ThinkingLevel,
 			CheckpointKey: a.CheckpointKey,
 			WorkspacePath: a.WorkspacePath,
 		})

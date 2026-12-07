@@ -31,8 +31,17 @@
     'button'
   ];
   const NON_SEND_ARIA_RE =
-    /(?:^|[\s_-])(?:stop|pause|microphone|mic|voice|audio|dictation|attach|upload|add\s*files?|tools?|model|settings|menu|more)(?:[\s_-]|$)|停止|中止|暂停|暫停|麦克风|語音|上传|上傳/i;
+    /(?:^|[\s_-])(?:stop|pause|microphone|mic|voice|audio|dictation|live|attach|upload|add\s*files?|plus|tools?|model|mode|picker|switcher|settings|menu|more|feedback|copy|share|regenerate)(?:[\s_-]|$)|停止|中止|暂停|暫停|麦克风|麥克風|语音|語音|上传|上傳|添加|新增|模型|模式|反馈|意見回饋/i;
   const DONE_MARKER_RE = /【任务完成】|\[OMNI_TASK_DONE\]/i;
+
+  const CHAT_MODE_LABELS = new Set(['chat', '对话', '對話', '聊天', 'チャット']);
+  const TASK_MODE_LABELS = new Set(['task', 'tasks', '任务', '任務', 'タスク']);
+
+  const THINKING_LEVEL_PATTERNS = {
+    low: /^(?:low|低)(?:\b|\s|$)/i,
+    medium: /^(?:medium|med|中|均衡|标准|標準)(?:\b|\s|$)/i,
+    high: /^(?:high|高)(?:\b|\s|$)/i
+  };
 
   function queryDeep(doc, selector) {
     if (!doc) return [];
@@ -262,12 +271,171 @@
 
   function isSafeSendControl(btn) {
     if (!btn || btn.disabled === true) return false;
+    const cls = typeof btn.className === 'string' ? btn.className : '';
+    if (/\b(?:disabled|mat-mdc-button-disabled)\b/i.test(cls)) return false;
     if (btn.getAttribute) {
-      if (btn.getAttribute('aria-disabled') === 'true' || btn.getAttribute('aria-hidden') === 'true') return false;
-      const aria = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''} ${btn.className || ''}`;
+      if (
+        btn.getAttribute('disabled') !== null ||
+        btn.getAttribute('aria-disabled') === 'true' ||
+        btn.getAttribute('aria-hidden') === 'true' ||
+        btn.getAttribute('aria-haspopup') === 'menu' ||
+        btn.getAttribute('aria-haspopup') === 'listbox'
+      ) {
+        return false;
+      }
+      const aria = `${btn.getAttribute('aria-label') || ''} ${btn.getAttribute('title') || ''} ${btn.getAttribute('mattooltip') || ''} ${cls}`;
       if (NON_SEND_ARIA_RE.test(aria)) return false;
     }
     return true;
+  }
+
+  function cleanModeControlText(el) {
+    if (!el) return '';
+    const raw =
+      (E && E.getElementLabel ? E.getElementLabel(el) : '') ||
+      String(el.innerText || el.textContent || '') ||
+      (el.getAttribute && (el.getAttribute('aria-label') || el.getAttribute('title'))) ||
+      '';
+    return raw
+      .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  function unwrapModeButton(el) {
+    if (!el || el.nodeType !== 1) return el;
+    const tag = (el.tagName || '').toUpperCase();
+    if (tag === 'BUTTON') return el;
+    if (typeof el.querySelector === 'function') {
+      try {
+        const inner = el.querySelector('button, [role="tab"], [role="radio"], [role="button"]');
+        if (inner) return inner;
+      } catch (_) {}
+    }
+    return el;
+  }
+
+  function isOpaqueBackgroundColor(bg) {
+    if (!bg || typeof bg !== 'string') return false;
+    const s = bg.trim().toLowerCase();
+    if (!s || s === 'transparent' || s === 'none') return false;
+    const rgba = s.match(/^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)$/);
+    if (rgba) return parseFloat(rgba[1]) > 0.08;
+    return s.startsWith('rgb(') || s.startsWith('#');
+  }
+
+  function checkExplicitSelectedState(el) {
+    const checkOne = (node) => {
+      if (!node || node.nodeType !== 1) return null;
+      if (node.getAttribute) {
+        for (const attr of ['aria-selected', 'aria-pressed', 'aria-checked', 'data-selected', 'data-active']) {
+          const v = node.getAttribute(attr);
+          if (v === 'true') return true;
+          if (v === 'false') return false;
+        }
+      }
+      const cls = typeof node.className === 'string' ? node.className : '';
+      if (/\b(?:selected|active|checked|is-active|is-selected|mat-button-toggle-checked|mdc-tab--active|mat-mdc-chip-selected)\b/i.test(cls)) {
+        return true;
+      }
+      return null;
+    };
+    const self = checkOne(el);
+    if (self !== null) return self;
+    if (el && el.parentElement) {
+      const p = checkOne(el.parentElement);
+      if (p !== null) return p;
+    }
+    return null;
+  }
+
+  /**
+   * Locates Gemini's Chat / Task mode pill switcher below/around the composer.
+   * Returns { chatEl, taskEl, activeMode: 'chat' | 'task' | '' }.
+   */
+  function findComposerModeControls(doc, win) {
+    if (!doc) return { chatEl: null, taskEl: null, activeMode: '' };
+    const nodes = queryDeep(
+      doc,
+      'button, [role="tab"], [role="radio"], [role="button"], mat-button-toggle, mat-chip-option'
+    );
+    const chatCandidates = [];
+    const taskCandidates = [];
+
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (!n || n.disabled === true) continue;
+      if (n.closest) {
+        try {
+          if (
+            n.closest(
+              '#gmah-hud, nav, aside, header, user-query, model-response, rich-textarea, .cdk-overlay-pane, [role="menu"], [role="listbox"]'
+            )
+          ) {
+            continue;
+          }
+        } catch (_) {}
+      }
+      if (E && E.isElementVisible && !E.isElementVisible(n, win, doc, { relaxHiddenLayout: true })) {
+        continue;
+      }
+      const txt = cleanModeControlText(n);
+      if (!txt || txt.length > 12) continue;
+      if (CHAT_MODE_LABELS.has(txt)) {
+        chatCandidates.push(n);
+      } else if (TASK_MODE_LABELS.has(txt)) {
+        taskCandidates.push(n);
+      }
+    }
+
+    let bestChat = null;
+    let bestTask = null;
+    // Prefer a sibling/peer pair sharing a nearby common group container (within 3 levels)
+    for (let i = 0; i < chatCandidates.length && !bestChat; i++) {
+      const c = chatCandidates[i];
+      for (let j = 0; j < taskCandidates.length; j++) {
+        const t = taskCandidates[j];
+        let anc = c.parentElement;
+        for (let depth = 0; anc && depth < 3; depth++, anc = anc.parentElement) {
+          const tg = (anc.tagName || '').toUpperCase();
+          if (tg === 'BODY' || tg === 'MAIN') break;
+          if (typeof anc.contains === 'function' && anc.contains(t)) {
+            bestChat = unwrapModeButton(c);
+            bestTask = unwrapModeButton(t);
+            break;
+          }
+        }
+        if (bestChat) break;
+      }
+    }
+
+    if (!bestChat && chatCandidates.length === 1 && taskCandidates.length === 1) {
+      bestChat = unwrapModeButton(chatCandidates[0]);
+      bestTask = unwrapModeButton(taskCandidates[0]);
+    }
+
+    let activeMode = '';
+    if (bestChat && bestTask) {
+      const chatSel = checkExplicitSelectedState(bestChat);
+      const taskSel = checkExplicitSelectedState(bestTask);
+      if (chatSel === true && taskSel !== true) {
+        activeMode = 'chat';
+      } else if (taskSel === true && chatSel !== true) {
+        activeMode = 'task';
+      } else if (win && typeof win.getComputedStyle === 'function') {
+        try {
+          const csChat = win.getComputedStyle(bestChat);
+          const csTask = win.getComputedStyle(bestTask);
+          const chatOpaque = isOpaqueBackgroundColor(csChat && csChat.backgroundColor);
+          const taskOpaque = isOpaqueBackgroundColor(csTask && csTask.backgroundColor);
+          if (chatOpaque && !taskOpaque) activeMode = 'chat';
+          else if (taskOpaque && !chatOpaque) activeMode = 'task';
+        } catch (_) {}
+      }
+    }
+
+    return { chatEl: bestChat, taskEl: bestTask, activeMode };
   }
 
   function createOmniContentBridge(options) {
@@ -307,6 +475,8 @@
 
     let activeTask = null; // { taskId, phase, startedAt, baselineTurnSet, baselineTurnCount, baselineFp, lastSeenFp, lastProgressAt, sawActivity, baseAllow, baseCont, lastReportedAllow, timerId, mcpApp, mentionChipSelected }
     let mainWorldSeq = 0;
+    const bgSupportsCallback =
+      typeof opts.sendToBackground !== 'function' || opts.sendToBackground.length >= 2;
 
     function requestMainWorldClick(el, kind) {
       if (!el || !el.setAttribute) return;
@@ -320,6 +490,90 @@
       sendBg({ type: 'GMAH_MAIN_WORLD_CLICK', token, attempt: 2, kind: kind || 'generic' });
     }
 
+    function requestMainWorldClickAsync(el, kind, attempt) {
+      return new Promise((resolve) => {
+        if (!el || !el.setAttribute) {
+          resolve({ ok: false });
+          return;
+        }
+        mainWorldSeq += 1;
+        const token = `omni_mw_${nowFn()}_${mainWorldSeq}`;
+        try {
+          el.setAttribute('data-gmah-click-target', token);
+        } catch (_) {
+          resolve({ ok: false });
+          return;
+        }
+        const msg = {
+          type: 'GMAH_MAIN_WORLD_CLICK',
+          token,
+          attempt: Number(attempt) || 2,
+          kind: kind || 'generic'
+        };
+        if (!bgSupportsCallback) {
+          sendBg(msg);
+          resolve({ ok: true });
+          return;
+        }
+        let done = false;
+        const tid = timers.setTimeout(() => {
+          if (!done) {
+            done = true;
+            resolve({ ok: false, timeout: true });
+          }
+        }, 850);
+        sendBg(msg, (res) => {
+          if (!done) {
+            done = true;
+            timers.clearTimeout(tid);
+            resolve(res || { ok: true });
+          }
+        });
+      });
+    }
+
+    function requestMainWorldEditorAsync(el, text, mode) {
+      return new Promise((resolve) => {
+        if (!el || !el.setAttribute) {
+          resolve({ ok: false });
+          return;
+        }
+        mainWorldSeq += 1;
+        const token = `omni_ed_${nowFn()}_${mainWorldSeq}`;
+        try {
+          el.setAttribute('data-gmah-editor-target', token);
+        } catch (_) {
+          resolve({ ok: false });
+          return;
+        }
+        const msg = {
+          type: 'GMAH_MAIN_WORLD_EDITOR',
+          token,
+          text: typeof text === 'string' ? text : '',
+          mode: mode || 'replace'
+        };
+        if (!bgSupportsCallback) {
+          sendBg(msg);
+          resolve({ ok: true });
+          return;
+        }
+        let done = false;
+        const tid = timers.setTimeout(() => {
+          if (!done) {
+            done = true;
+            resolve({ ok: false, timeout: true });
+          }
+        }, 850);
+        sendBg(msg, (res) => {
+          if (!done) {
+            done = true;
+            timers.clearTimeout(tid);
+            resolve(res || { ok: true });
+          }
+        });
+      });
+    }
+
     function clickControl(el, kind) {
       if (!el) return;
       const clickFn = (E && E.defaultClickElement) || ((node) => node && node.click && node.click());
@@ -327,6 +581,51 @@
       if (E && E.isBackgroundOrUnfocused && E.isBackgroundOrUnfocused(doc, win)) {
         requestMainWorldClick(el, kind);
       }
+    }
+
+    async function clickControlAsync(el, kind, attempt) {
+      if (!el) return;
+      if (kind === 'hover_and_click' && win) {
+        try {
+          if (typeof win.PointerEvent === 'function') {
+            el.dispatchEvent(new win.PointerEvent('pointerenter', { bubbles: false, composed: true, pointerId: 1, isPrimary: true }));
+            el.dispatchEvent(new win.PointerEvent('pointerover', { bubbles: true, composed: true, pointerId: 1, isPrimary: true }));
+            el.dispatchEvent(new win.PointerEvent('pointermove', { bubbles: true, composed: true, pointerId: 1, isPrimary: true }));
+          }
+          if (typeof win.MouseEvent === 'function') {
+            el.dispatchEvent(new win.MouseEvent('mouseenter', { bubbles: false, composed: true }));
+            el.dispatchEvent(new win.MouseEvent('mouseover', { bubbles: true, composed: true }));
+          }
+        } catch (_) {}
+      }
+      const clickFn = (E && E.defaultClickElement) || ((node) => node && node.click && node.click());
+      clickFn(el, win, attempt || 1);
+      await requestMainWorldClickAsync(el, kind || 'generic', attempt || 2);
+    }
+
+    async function fillEditorAsync(el, text, mode) {
+      if (!el) return false;
+      if (mode === 'append') {
+        appendPromptPreservingChips(el, text, doc, win);
+      } else if (mode === 'clear') {
+        try {
+          if ((el.tagName || '').toUpperCase() === 'TEXTAREA' || (el.tagName || '').toUpperCase() === 'INPUT') {
+            el.value = '';
+          } else {
+            el.textContent = '';
+          }
+        } catch (_) {}
+      } else if (mode === 'typing') {
+        triggerEditorTyping(el, text, doc, win);
+      } else {
+        if (E && E.defaultFillPromptInput) {
+          E.defaultFillPromptInput(el, text, doc, win);
+        } else {
+          triggerEditorTyping(el, text, doc, win);
+        }
+      }
+      await requestMainWorldEditorAsync(el, text, mode === 'typing' ? 'replace' : (mode || 'replace'));
+      return true;
     }
 
     function extractConvId(url) {
@@ -375,6 +674,7 @@
       const engBusy = Boolean(eng && (eng.isGenerating || eng.stallRecovery));
       const breakerTripped = Boolean(eng && eng.circuitBreaker && eng.circuitBreaker.tripped);
       const breakerReason = breakerTripped ? String((eng.circuitBreaker && eng.circuitBreaker.reason) || '') : '';
+      const modeInfo = !nonChat ? findComposerModeControls(doc, win) : { activeMode: '' };
 
       return {
         url,
@@ -384,6 +684,7 @@
         busy: Boolean(activeTask || stopBtn || toolBusy || engBusy),
         has_draft: hasDraft,
         active_task_id: activeTask ? activeTask.taskId : '',
+        detected_mode: modeInfo.activeMode || '',
         detected_model: getDetectedModel(),
         breaker_tripped: breakerTripped,
         breaker_reason: breakerReason
@@ -550,6 +851,220 @@
       return E && E.findPromptInput ? E.findPromptInput(doc, win) : null;
     }
 
+    function closeAnyOpenOverlayMenus() {
+      if (!doc) return;
+      try {
+        const openMenus = queryDeep(
+          doc,
+          'bard-mode-switcher-menu, .mat-mdc-menu-panel, .cdk-overlay-pane [role="menu"], .cdk-overlay-pane [role="listbox"]'
+        ).filter((n) => !E || !E.isElementVisible || E.isElementVisible(n, win, doc, { relaxHiddenLayout: true }));
+        if (openMenus.length === 0) return;
+        const escOpts = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true, composed: true };
+        for (const target of [openMenus[openMenus.length - 1], doc.body, doc]) {
+          if (target && typeof target.dispatchEvent === 'function') {
+            try {
+              target.dispatchEvent(win && win.KeyboardEvent ? new win.KeyboardEvent('keydown', escOpts) : Object.assign({ type: 'keydown' }, escOpts));
+              target.dispatchEvent(win && win.KeyboardEvent ? new win.KeyboardEvent('keyup', escOpts) : Object.assign({ type: 'keyup' }, escOpts));
+            } catch (_) {}
+          }
+        }
+        if (typeof doc.querySelectorAll === 'function') {
+          const backdrops = doc.querySelectorAll('.cdk-overlay-backdrop');
+          for (let i = backdrops.length - 1; i >= 0; i--) {
+            if (backdrops[i] && typeof backdrops[i].click === 'function') {
+              try { backdrops[i].click(); } catch (_) {}
+            }
+          }
+        }
+      } catch (_) {}
+    }
+
+    function collectOpenMenuItems() {
+      if (!doc) return [];
+      const containers = queryDeep(
+        doc,
+        'bard-mode-switcher-menu, .mat-mdc-menu-panel, mat-bottom-sheet-container, [role="menu"], [role="listbox"], .cdk-overlay-pane'
+      );
+      const seen = new Set();
+      const items = [];
+      for (let i = 0; i < containers.length; i++) {
+        const c = containers[i];
+        if (!c || typeof c.querySelectorAll !== 'function') continue;
+        if (E && E.isElementVisible && !E.isElementVisible(c, win, doc, { relaxHiddenLayout: true })) continue;
+        let raw = [];
+        try {
+          raw = c.querySelectorAll('[role="menuitemradio"], [role="menuitem"], [role="option"], button.mat-mdc-menu-item, button.bard-mode-list-button, button');
+        } catch (_) {
+          raw = [];
+        }
+        for (let j = 0; j < raw.length; j++) {
+          const el = raw[j];
+          if (!el || seen.has(el) || el.disabled === true) continue;
+          seen.add(el);
+          if (el.closest && el.closest('#gmah-hud, nav, aside, header, user-query, model-response, rich-textarea')) continue;
+          if (E && E.isElementVisible && !E.isElementVisible(el, win, doc, { relaxHiddenLayout: true })) continue;
+          const fullText = String(el.innerText || el.textContent || (E && E.getElementLabel ? E.getElementLabel(el) : '') || '')
+            .replace(/[\u200B-\u200D\uFEFF]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (!fullText || fullText.length > 110) continue;
+          // Extract primary first line / title block before subtitle (e.g. "Code & complex work" before "4 Carbon")
+          const rawLines = String(el.innerText || el.textContent || '')
+            .split(/\r?\n/)
+            .map((l) => l.replace(/[\u200B-\u200D\uFEFF✓✔▸›>]/g, '').trim())
+            .filter(Boolean);
+          const title = rawLines.length > 0 ? rawLines[0] : fullText;
+          const selected =
+            checkExplicitSelectedState(el) === true ||
+            /[✓✔]/.test(String(el.innerText || el.textContent || '')) ||
+            Boolean(
+              typeof el.querySelector === 'function' &&
+                el.querySelector('mat-icon[fonticon="check"], mat-icon[fonticon="done"], mat-icon[data-mat-icon-name="check"], .check-icon')
+            );
+          items.push({ el, title, fullText, selected });
+        }
+      }
+      return items;
+    }
+
+    async function switchComposerMode(targetMode) {
+      const wanted = D && D.sanitizeComposerMode ? D.sanitizeComposerMode(targetMode, '') : '';
+      if (!wanted) return { ok: true, skipped: true };
+      const controls = findComposerModeControls(doc, win);
+      const targetEl = wanted === 'task' ? controls.taskEl : controls.chatEl;
+      if (!targetEl) {
+        return { ok: false, reason: 'mode_controls_not_found' };
+      }
+      if (controls.activeMode === wanted) {
+        return { ok: true, mode: wanted, alreadySelected: true };
+      }
+      await clickControlAsync(targetEl, 'mode_switch', 2);
+      await waitMs(240);
+      return { ok: true, mode: wanted };
+    }
+
+    async function openModelDropdownAndCollect(preferredModel) {
+      let items = collectOpenMenuItems();
+      if (items.length > 0) return { items };
+      const eng = getEngine();
+      let switcher = null;
+      if (eng && typeof eng.detectCurrentModelInfo === 'function') {
+        try {
+          const info = eng.detectCurrentModelInfo();
+          switcher = info && info.switcher ? info.switcher : null;
+        } catch (_) {}
+      }
+      if (!switcher && E && typeof E.findModelSwitcherButton === 'function') {
+        switcher = E.findModelSwitcherButton(doc, win, null, preferredModel || '');
+      }
+      if (!switcher || !switcher.el) {
+        return { items: [], switcher: null };
+      }
+      await clickControlAsync(switcher.el, 'model_trigger', 2);
+      for (let i = 0; i < 12; i++) {
+        await waitMs(120);
+        items = collectOpenMenuItems();
+        if (items.length > 0) return { items, switcher };
+      }
+      return { items: [], switcher };
+    }
+
+    async function switchModelAndThinkingLevel(targetModel, targetThinkingLevel) {
+      const eng = getEngine();
+      let modelSwitched = false;
+
+      if (targetModel) {
+        let curLabel = getDetectedModel();
+        const alreadyMatches = Boolean(curLabel && D && D.isModelNameMatch && D.isModelNameMatch(curLabel, targetModel));
+        if (!alreadyMatches) {
+          const opened = await openModelDropdownAndCollect(targetModel);
+          if (opened.items.length > 0) {
+            let best = null;
+            let bestScore = 0;
+            for (let i = 0; i < opened.items.length; i++) {
+              const it = opened.items[i];
+              const sc = D && D.scoreModelMatch ? D.scoreModelMatch(it.title, it.fullText, targetModel) : 0;
+              if (sc >= 60 && sc > bestScore) {
+                bestScore = sc;
+                best = it;
+              }
+            }
+            if (best) {
+              if (!best.selected) {
+                await clickControlAsync(best.el, 'model_option', 2);
+                modelSwitched = true;
+                await waitMs(320);
+              } else {
+                closeAnyOpenOverlayMenus();
+                await waitMs(120);
+              }
+            } else if (eng && typeof eng.forceModelCheckOrSwitch === 'function') {
+              // Legacy fallback via GmahEngine state machine
+              closeAnyOpenOverlayMenus();
+              eng.forceModelCheckOrSwitch({ inspectOnly: false, model: String(targetModel) });
+              for (let i = 0; i < 12 && eng.modelGuard; i++) {
+                await waitMs(120);
+                if (typeof eng.scan === 'function') eng.scan();
+              }
+            }
+          } else if (eng && typeof eng.forceModelCheckOrSwitch === 'function') {
+            eng.forceModelCheckOrSwitch({ inspectOnly: false, model: String(targetModel) });
+            for (let i = 0; i < 12 && eng.modelGuard; i++) {
+              await waitMs(120);
+              if (typeof eng.scan === 'function') eng.scan();
+            }
+          }
+        }
+      }
+
+      if (targetThinkingLevel && THINKING_LEVEL_PATTERNS[targetThinkingLevel]) {
+        const opened = await openModelDropdownAndCollect(targetModel || '');
+        if (opened.items.length > 0) {
+          const thinkingTrigger = opened.items.find((it) =>
+            (D && D.isThinkingLevelLabel && D.isThinkingLevelLabel(it.title)) ||
+            /thinking\s*(?:level|depth|effort)|思考(?:级别|等級|强度|強度|档位|檔位)|思考レベル/i.test(it.fullText)
+          );
+          if (thinkingTrigger) {
+            await clickControlAsync(thinkingTrigger.el, 'hover_and_click', 2);
+            const levelRe = THINKING_LEVEL_PATTERNS[targetThinkingLevel];
+            let levelOpt = null;
+            for (let i = 0; i < 10; i++) {
+              await waitMs(120);
+              const allItems = collectOpenMenuItems();
+              levelOpt = allItems.find(
+                (it) => it.el !== thinkingTrigger.el && (levelRe.test(it.title) || levelRe.test(it.fullText))
+              );
+              if (levelOpt) break;
+            }
+            if (levelOpt && !levelOpt.selected) {
+              await clickControlAsync(levelOpt.el, 'model_option', 2);
+              await waitMs(240);
+            }
+          }
+        }
+      }
+
+      closeAnyOpenOverlayMenus();
+      if (modelSwitched) await waitMs(120);
+    }
+
+    function summarizeComposerButtons() {
+      if (!doc) return 'none';
+      const btns = queryDeep(doc, 'button, [role="button"]')
+        .filter((b) => {
+          if (!b || (b.closest && b.closest('#gmah-hud, nav, aside, header, user-query, model-response'))) return false;
+          return !E || !E.isElementVisible || E.isElementVisible(b, win, doc, { relaxHiddenLayout: true });
+        })
+        .slice(0, 8)
+        .map((b) => {
+          const aria = (b.getAttribute && (b.getAttribute('aria-label') || b.getAttribute('data-test-id'))) || '';
+          const txt = String(b.innerText || b.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 18);
+          const dis = b.disabled ? ':disabled' : '';
+          return `${(b.tagName || 'BTN').toLowerCase()}[${aria || txt || (b.className || '').slice(0, 20)}]${dis}`;
+        });
+      return btns.join(', ') || 'none';
+    }
+
     async function dispatchTask(params) {
       const taskId = String((params && params.task_id) || '').trim();
       const promptText = String((params && params.prompt) || '').trim();
@@ -620,50 +1135,99 @@
       };
 
       try {
-        // Optional per-task model selection
-        if (params.model && eng && typeof eng.forceModelCheckOrSwitch === 'function') {
+        // Ensure no lingering dropdown backdrop blocks the composer
+        closeAnyOpenOverlayMenus();
+
+        const execSpec =
+          D && typeof D.parseDispatchExecutionSpec === 'function'
+            ? D.parseDispatchExecutionSpec({
+                mode: params.mode,
+                model: params.model,
+                thinking_level: params.thinking_level,
+                fallbackMode: params.default_mode,
+                fallbackModel: params.default_model,
+                fallbackThinkingLevel: params.default_thinking_level
+              })
+            : {
+                mode: '',
+                model: params.model ? String(params.model).trim() : '',
+                thinkingLevel: ''
+              };
+
+        // 1. Optional autonomous Chat / Task mode switch
+        if (execSpec.mode) {
           try {
-            eng.forceModelCheckOrSwitch({ inspectOnly: false, model: String(params.model) });
-            for (let i = 0; i < 15 && eng.modelGuard; i++) {
-              await waitMs(120);
-              if (typeof eng.scan === 'function') eng.scan();
+            const modeRes = await switchComposerMode(execSpec.mode);
+            if (eng && typeof eng.addLog === 'function' && modeRes && modeRes.ok && !modeRes.skipped) {
+              eng.addLog(`[Omni] 切换模式 -> ${execSpec.mode.toUpperCase()}`);
             }
+          } catch (_) {}
+        }
+
+        // 2. Optional autonomous Model (Carbon / Neon / Hydrogen / Auto / Pro / Thinking / Fast) & Thinking level (Low / Medium / High)
+        if (execSpec.model || execSpec.thinkingLevel) {
+          try {
+            await switchModelAndThinkingLevel(execSpec.model, execSpec.thinkingLevel);
           } catch (_) {}
         }
 
         const mcpApp = activeTask.mcpApp;
         const useMention = params.use_mention !== false && Boolean(mcpApp);
+        let curInput = (await waitForComposer(3000)) || inputEl;
 
         if (useMention) {
-          triggerEditorTyping(inputEl, `@${mcpApp}`, doc, win);
+          await fillEditorAsync(curInput, `@${mcpApp}`, 'typing');
           let optionEl = null;
-          for (let i = 0; i < 10; i++) {
+          for (let i = 0; i < 11; i++) {
             await waitMs(95);
             optionEl = findMentionOption(doc, win, mcpApp);
             if (optionEl) break;
           }
           if (optionEl) {
-            clickControl(optionEl, 'mention_option');
+            await clickControlAsync(optionEl, 'mention_option', 2);
             activeTask.mentionChipSelected = true;
             await waitMs(170);
-            const refreshedInput = (E && E.findPromptInput ? E.findPromptInput(doc, win) : null) || inputEl;
-            appendPromptPreservingChips(refreshedInput, ` ${promptText}`, doc, win);
+            curInput = (E && E.findPromptInput ? E.findPromptInput(doc, win) : null) || curInput;
+            await fillEditorAsync(curInput, ` ${promptText}`, 'append');
           } else {
             // Autocomplete did not pop up; send clean "@mcpApp <prompt>" literal fallback
-            E.defaultFillPromptInput(inputEl, `@${mcpApp} ${promptText}`, doc, win);
+            await fillEditorAsync(curInput, `@${mcpApp} ${promptText}`, 'replace');
           }
         } else {
-          E.defaultFillPromptInput(inputEl, promptText, doc, win);
+          await fillEditorAsync(curInput, promptText, 'replace');
         }
 
-        // Wait up to 3.8s for Gemini's Send button to activate
-        const curInput = (E && E.findPromptInput ? E.findPromptInput(doc, win) : null) || inputEl;
+        // Allow Angular/Quill microtask to update form validity & enable the blue ↑ submit button
+        await waitMs(90);
+        curInput = (E && E.findPromptInput ? E.findPromptInput(doc, win) : null) || curInput;
         const userCountBefore = queryDeep(doc, USER_TURN_SELECTOR).length;
+        const preSubmitUrl = (win && win.location && win.location.href) || '';
+
+        const hasSubmissionStarted = () => {
+          const stopNow = E && E.findStopButton ? E.findStopButton(doc, win) : null;
+          if (stopNow) return true;
+          if (queryDeep(doc, USER_TURN_SELECTOR).length > userCountBefore) return true;
+          const turnsNow = E && E.getAssistantTurns ? E.getAssistantTurns(doc) : [];
+          if (turnsNow.length > baselineTurns.length) return true;
+          const liveUrl = (win && win.location && win.location.href) || '';
+          if (liveUrl && liveUrl !== preSubmitUrl && !(E && E.isFreshChatLandingUrl && E.isFreshChatLandingUrl(liveUrl))) {
+            return true;
+          }
+          const liveInput = (E && E.findPromptInput ? E.findPromptInput(doc, win) : null) || curInput;
+          const rem = E && E.readPromptInputText ? E.readPromptInputText(liveInput) : '';
+          return rem.length === 0;
+        };
+
         let sent = false;
-        for (let i = 0; i < 32; i++) {
-          const btn = E && E.findSendButton ? E.findSendButton(doc, win) : null;
+        for (let i = 0; i < 28; i++) {
+          const btn = E && E.findSendButton ? E.findSendButton(doc, win, null, curInput) : null;
           if (btn && isSafeSendControl(btn)) {
-            clickControl(btn, 'send');
+            const clickFn = (E && E.defaultClickElement) || ((node) => node && node.click && node.click());
+            clickFn(btn, win, 1);
+            await waitMs(120);
+            if (!hasSubmissionStarted()) {
+              await requestMainWorldClickAsync(btn, 'send', 2);
+            }
             sent = true;
             break;
           }
@@ -671,24 +1235,49 @@
         }
 
         if (!sent) {
-          // Fallback to Enter key submission
+          // Fallback to MAIN-world + Isolated-world Enter key submission
+          await requestMainWorldEditorAsync(curInput, '', 'enter');
           const keyOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
           for (const kt of ['keydown', 'keypress', 'keyup']) {
             try {
               curInput.dispatchEvent(win && win.KeyboardEvent ? new win.KeyboardEvent(kt, keyOpts) : Object.assign({ type: kt }, keyOpts));
             } catch (_) {}
           }
-        } else {
-          // Verify within 550ms that submission took effect; if background click was swallowed, escalate once
-          await waitMs(500);
-          const stopNow = E && E.findStopButton ? E.findStopButton(doc, win) : null;
-          const userCountAfter = queryDeep(doc, USER_TURN_SELECTOR).length;
-          const remText = E && E.readPromptInputText ? E.readPromptInputText(curInput) : '';
-          if (!stopNow && userCountAfter <= userCountBefore && remText.length > 0) {
-            const retryBtn = E && E.findSendButton ? E.findSendButton(doc, win) : null;
+        }
+
+        // Closed-loop verification: confirm within 1.8s that message actually left the input box or triggered generation
+        let confirmed = hasSubmissionStarted();
+        for (let step = 0; step < 10 && !confirmed; step++) {
+          await waitMs(180);
+          if (hasSubmissionStarted()) {
+            confirmed = true;
+            break;
+          }
+          if (step === 2 || step === 6) {
+            closeAnyOpenOverlayMenus();
+            const liveInput = (E && E.findPromptInput ? E.findPromptInput(doc, win) : null) || curInput;
+            const retryBtn = E && E.findSendButton ? E.findSendButton(doc, win, null, liveInput) : null;
             if (retryBtn && isSafeSendControl(retryBtn)) {
-              requestMainWorldClick(retryBtn, 'send');
+              await requestMainWorldClickAsync(retryBtn, 'send', 3);
             }
+            if (step === 6) {
+              await requestMainWorldEditorAsync(liveInput, '', 'enter');
+            }
+          }
+        }
+
+        if (!confirmed) {
+          const liveInput = (E && E.findPromptInput ? E.findPromptInput(doc, win) : null) || curInput;
+          const stuckText = E && E.readPromptInputText ? E.readPromptInputText(liveInput) : '';
+          if (stuckText.length > 0) {
+            const diag = summarizeComposerButtons();
+            await fillEditorAsync(liveInput, '', 'clear');
+            activeTask = null;
+            sendBg({ type: 'GMAH_OMNI_TAB_STATUS', status: getTabStatus() });
+            return {
+              accepted: false,
+              error: `文本已填入输入框但未能触发发送（可见按钮: ${diag}）`
+            };
           }
         }
 
@@ -791,6 +1380,7 @@
   const api = {
     createOmniContentBridge,
     findMentionOption,
+    findComposerModeControls,
     triggerEditorTyping,
     appendPromptPreservingChips,
     hasDraftAttachments,
