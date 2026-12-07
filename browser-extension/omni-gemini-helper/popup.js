@@ -791,7 +791,11 @@
       const btnOmniReconnect = byId('btnOmniReconnect');
       if (btnOmniReconnect) {
         btnOmniReconnect.addEventListener('click', () => {
-          saveSettings(null, tr('toastOmniReconnecting'));
+          const formSettings = readSettingsFromForm();
+          if (!formSettings.omniToken && currentSettings.omniToken) {
+            formSettings.omniToken = currentSettings.omniToken;
+          }
+          saveSettings(formSettings, tr('toastOmniReconnecting'));
           if (!api || !api.runtime || typeof api.runtime.sendMessage !== 'function') return;
           try {
             api.runtime.sendMessage({ type: 'GMAH_OMNI_RECONNECT' }, (res) => {
@@ -1069,6 +1073,16 @@
     function init() {
       bindEvents();
       loadInitial();
+      if (api && api.storage && api.storage.onChanged && typeof api.storage.onChanged.addListener === 'function') {
+        api.storage.onChanged.addListener((changes, area) => {
+          if (area !== 'local' || !changes || !changes[D.STORAGE_KEY]) return;
+          const updated = changes[D.STORAGE_KEY].newValue;
+          if (updated && typeof updated === 'object') {
+            renderSettings(D.mergeSettings(updated), { preserveActiveInput: true });
+            refreshOmniBridgeStatus();
+          }
+        });
+      }
       if (!omniPollTimer && typeof setInterval === 'function' && api && api.runtime) {
         omniPollTimer = setInterval(refreshOmniBridgeStatus, 2200);
       }

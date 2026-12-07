@@ -6,10 +6,28 @@
     (typeof require === 'function' ? require('./defaults.js') : null);
 
   const STORAGE_KEY = (D && D.STORAGE_KEY) || 'gmah_settings_v1';
-  const EXTENSION_VERSION = '2.3.0';
+  const PAIRING_STORAGE_KEY = 'gmah_omni_pairing_v1';
+  const EXTENSION_VERSION = '2.3.1';
   const WS_HEARTBEAT_MS = 18000;
   const DISPATCH_STAGGER_MS = 650;
   const NEW_TAB_READY_TIMEOUT_MS = 14000;
+  const PAIR_SESSION_TTL_MS = 10 * 60 * 1000;
+
+  function detectPlatformTag() {
+    try {
+      const ua = (typeof navigator !== 'undefined' && navigator.userAgent) ? String(navigator.userAgent) : '';
+      if (/Windows/i.test(ua)) return 'win';
+      if (/Macintosh|Mac OS X/i.test(ua)) return 'mac';
+      if (/Linux/i.test(ua)) return 'linux';
+    } catch (_) {}
+    return 'pc';
+  }
+
+  function generateDefaultBrowserName() {
+    const tag = detectPlatformTag();
+    const rand = Math.random().toString(36).slice(2, 6).replace(/[^a-z0-9]/g, 'a') || '01';
+    return `chrome-${tag}-${rand}`;
+  }
 
   function isGeminiChatTabUrl(url) {
     return typeof url === 'string' && /^https:\/\/gemini\.google\.com(\/|$|\?)/i.test(url);
@@ -43,8 +61,16 @@
     const opts = options || {};
     const api = opts.chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
     const WS = opts.WebSocketImpl || (typeof WebSocket !== 'undefined' ? WebSocket : null);
-    const fetchFn = opts.fetchImpl || (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
-    const timers = Object.assign({ setTimeout, clearTimeout, setInterval, clearInterval }, opts.timers || {});
+    const fetchFn = opts.fetchImpl
+      ? (...a) => opts.fetchImpl(...a)
+      : (typeof fetch === 'function' ? (...a) => fetch(...a) : null);
+    const rawTimers = opts.timers || {};
+    const timers = {
+      setTimeout: rawTimers.setTimeout ? (...a) => rawTimers.setTimeout(...a) : (...a) => setTimeout(...a),
+      clearTimeout: rawTimers.clearTimeout ? (...a) => rawTimers.clearTimeout(...a) : (...a) => clearTimeout(...a),
+      setInterval: rawTimers.setInterval ? (...a) => rawTimers.setInterval(...a) : (...a) => setInterval(...a),
+      clearInterval: rawTimers.clearInterval ? (...a) => rawTimers.clearInterval(...a) : (...a) => clearInterval(...a)
+    };
     const nowFn = typeof opts.nowFn === 'function' ? opts.nowFn : () => Date.now();
     const staggerMs = typeof opts.staggerMs === 'number' ? opts.staggerMs : DISPATCH_STAGGER_MS;
 
@@ -68,7 +94,8 @@
     let allocLock = Promise.resolve();
 
     // Pairing state
-    let pairingSession = null; // { code, pollToken, approveUrl, hubUrl, browserName, timerId }
+    let pairingSession = null; // { code, pollToken, approveUrl, hubUrl, browserName, expiresAt, timerId }
+    let pollInFlight = false;
 
     // Live tab & task state
     const tabCache = new Map(); // tabId -> TabInfo
@@ -83,10 +110,25 @@
       }
       api.storage.local.get([STORAGE_KEY], (res) => {
         const raw = res && res[STORAGE_KEY];
+        let needsPersistUniqueName = false;
         if (raw && D && typeof D.mergeSettings === 'function') {
           settings = D.mergeSettings(raw);
         } else if (raw && typeof raw === 'object') {
           settings = Object.assign({}, settings, raw);
+        } else {
+          // First install on this Chrome profile: assign a unique per-PC browser name so multiple PCs never collide
+          const uniqueName = generateDefaultBrowserName();
+          settings = D && typeof D.mergeSettings === 'function'
+            ? D.mergeSettings({ omniBrowserName: uniqueName })
+            : Object.assign({}, settings, { omniBrowserName: uniqueName });
+          needsPersistUniqueName = true;
+        }
+        if (needsPersistUniqueName && typeof api.storage.local.set === 'function') {
+          api.storage.local.set({ [STORAGE_KEY]: settings }, () => {
+            void (api.runtime && api.runtime.lastError);
+            if (cb) cb(settings);
+          });
+          return;
         }
         if (cb) cb(settings);
       });
@@ -104,6 +146,10 @@
           ? D.mergeSettings(Object.assign({}, base, patch))
           : Object.assign({}, base, patch);
         settings = merged;
+        if (typeof api.storage.local.set !== 'function') {
+          if (cb) cb(merged);
+          return;
+        }
         api.storage.local.set({ [STORAGE_KEY]: merged }, () => {
           void (api.runtime && api.runtime.lastError);
           if (cb) cb(merged);
@@ -167,6 +213,13 @@
           resolve(false);
           return;
         }
+        let settled = false;
+        const tid = timers.setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            resolve(false);
+          }
+        }, 2500);
         try {
           if (typeof api.scripting.insertCSS === 'function') {
             api.scripting.insertCSS({ target: { tabId }, files: ['hud.css'] }, () => {
@@ -177,11 +230,19 @@
             { target: { tabId }, files: ['defaults.js', 'hud.js', 'content.js', 'bridge_content.js'] },
             () => {
               const hadErr = Boolean(api.runtime && api.runtime.lastError);
-              resolve(!hadErr);
+              if (!settled) {
+                settled = true;
+                timers.clearTimeout(tid);
+                resolve(!hadErr);
+              }
             }
           );
         } catch (_) {
-          resolve(false);
+          if (!settled) {
+            settled = true;
+            timers.clearTimeout(tid);
+            resolve(false);
+          }
         }
       });
     }
@@ -342,19 +403,18 @@
       }
       ws = socket;
 
-      socket.onopen = async () => {
-        if (ws !== socket) return;
-        const tabs = await collectLiveGeminiTabs();
+      socket.onopen = () => {
         if (ws !== socket || socket.readyState !== 1) return;
         sendWsJson({
           type: 'hello',
           role: 'browser',
           name: settings.omniBrowserName || 'chrome-gemini',
+          platform: detectPlatformTag(),
           token: settings.omniToken || '',
           version: EXTENSION_VERSION,
           default_mcp_app: settings.omniDefaultMcpApp || 'm2f',
           max_parallel_tabs: settings.omniMaxParallelTabs || 3,
-          tabs
+          tabs: Array.from(tabCache.values())
         });
       };
 
@@ -384,6 +444,7 @@
             });
           }, WS_HEARTBEAT_MS);
           flushPendingTaskUpdates();
+          pushTabsSync().catch(() => {});
           return;
         }
 
@@ -635,11 +696,156 @@
       }
     }
 
-    function cancelActivePairing() {
+    function cancelActivePairing(keepStorage) {
       if (pairingSession && pairingSession.timerId) {
         timers.clearInterval(pairingSession.timerId);
       }
       pairingSession = null;
+      if (!keepStorage && api && api.storage && api.storage.local && typeof api.storage.local.remove === 'function') {
+        try {
+          api.storage.local.remove([PAIRING_STORAGE_KEY], () => {
+            void (api.runtime && api.runtime.lastError);
+          });
+        } catch (_) {}
+      }
+    }
+
+    function persistPairingSession(session) {
+      if (!api || !api.storage || !api.storage.local || typeof api.storage.local.set !== 'function') return;
+      try {
+        api.storage.local.set(
+          {
+            [PAIRING_STORAGE_KEY]: {
+              code: session.code,
+              pollToken: session.pollToken,
+              approveUrl: session.approveUrl,
+              hubUrl: session.hubUrl,
+              browserName: session.browserName,
+              expiresAt: session.expiresAt
+            }
+          },
+          () => {
+            void (api.runtime && api.runtime.lastError);
+          }
+        );
+      } catch (_) {}
+    }
+
+    function pingServiceWorkerKeepAlive() {
+      if (api && api.runtime && typeof api.runtime.getPlatformInfo === 'function') {
+        try {
+          api.runtime.getPlatformInfo(() => {
+            void (api.runtime && api.runtime.lastError);
+          });
+        } catch (_) {}
+      }
+    }
+
+    async function pollPairingOnce(session) {
+      if (!session || pairingSession !== session || !fetchFn || pollInFlight) return false;
+      if (session.expiresAt && nowFn() > session.expiresAt) {
+        cancelActivePairing();
+        connState = 'disconnected';
+        lastError = '配对码已过期';
+        return false;
+      }
+      pollInFlight = true;
+      pingServiceWorkerKeepAlive();
+      try {
+        const pollResp = await fetchFn(`${session.hubUrl}/agent/pair/poll`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: session.code, poll_token: session.pollToken })
+        });
+        const pollData = await pollResp.json();
+        if (pairingSession !== session || !pollData) return false;
+
+        if (pollData.status === 'approved' && pollData.token) {
+          cancelActivePairing();
+          await new Promise((resolve) => {
+            saveSettingsPatch(
+              {
+                omniBridgeEnabled: true,
+                omniHubUrl: session.hubUrl,
+                omniBrowserName: pollData.name || session.browserName,
+                omniToken: pollData.token
+              },
+              () => {
+                connect(true);
+                resolve();
+              }
+            );
+          });
+          return true;
+        }
+        if (pollData.status === 'rejected' || pollData.status === 'expired') {
+          cancelActivePairing();
+          connState = 'disconnected';
+          lastError = pollData.status === 'rejected' ? '配对请求已被管理员拒绝' : '配对码已过期';
+          return false;
+        }
+      } catch (_) {
+        // Transient network blip during polling; retry on next tick
+      } finally {
+        pollInFlight = false;
+      }
+      return false;
+    }
+
+    function attachPairingPolling(session) {
+      pairingSession = session;
+      connState = 'pairing';
+      session.timerId = timers.setInterval(() => pollPairingOnce(session), 2000);
+    }
+
+    function resumePersistedPairingIfAny(cb) {
+      if (pairingSession) {
+        pollPairingOnce(pairingSession).finally(() => {
+          if (cb) cb(true);
+        });
+        return;
+      }
+      if (!api || !api.storage || !api.storage.local) {
+        if (cb) cb(false);
+        return;
+      }
+      api.storage.local.get([PAIRING_STORAGE_KEY], (res) => {
+        const saved = res && res[PAIRING_STORAGE_KEY];
+        if (
+          !saved ||
+          typeof saved !== 'object' ||
+          !saved.code ||
+          !saved.pollToken ||
+          !saved.hubUrl ||
+          (saved.expiresAt && nowFn() > saved.expiresAt)
+        ) {
+          if (saved && typeof api.storage.local.remove === 'function') {
+            api.storage.local.remove([PAIRING_STORAGE_KEY], () => {});
+          }
+          if (cb) cb(false);
+          return;
+        }
+        if (settings.omniToken && connState === 'connected') {
+          if (typeof api.storage.local.remove === 'function') {
+            api.storage.local.remove([PAIRING_STORAGE_KEY], () => {});
+          }
+          if (cb) cb(false);
+          return;
+        }
+        const resumed = {
+          code: String(saved.code),
+          pollToken: String(saved.pollToken),
+          approveUrl: String(saved.approveUrl || ''),
+          hubUrl: String(saved.hubUrl),
+          browserName: String(saved.browserName || settings.omniBrowserName || 'chrome-gemini'),
+          expiresAt: Number(saved.expiresAt) || (nowFn() + PAIR_SESSION_TTL_MS),
+          timerId: null
+        };
+        attachPairingPolling(resumed);
+        pollPairingOnce(resumed).finally(() => {
+          if (cb) cb(true);
+        });
+      });
     }
 
     async function startPairing(rawHubUrl, rawBrowserName) {
@@ -690,43 +896,11 @@
         approveUrl,
         hubUrl,
         browserName,
+        expiresAt: nowFn() + ((Number(data.expires_in) > 0 ? Number(data.expires_in) * 1000 : PAIR_SESSION_TTL_MS)),
         timerId: null
       };
-      pairingSession = session;
-
-      session.timerId = timers.setInterval(async () => {
-        if (pairingSession !== session) return;
-        try {
-          const pollResp = await fetchFn(`${hubUrl}/agent/pair/poll`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ code: session.code, poll_token: session.pollToken })
-          });
-          const pollData = await pollResp.json();
-          if (pairingSession !== session || !pollData) return;
-
-          if (pollData.status === 'approved' && pollData.token) {
-            cancelActivePairing();
-            saveSettingsPatch(
-              {
-                omniBridgeEnabled: true,
-                omniHubUrl: hubUrl,
-                omniBrowserName: pollData.name || browserName,
-                omniToken: pollData.token
-              },
-              () => {
-                connect(true);
-              }
-            );
-          } else if (pollData.status === 'rejected' || pollData.status === 'expired') {
-            cancelActivePairing();
-            connState = 'disconnected';
-            lastError = pollData.status === 'rejected' ? '配对请求已被管理员拒绝' : '配对码已过期';
-          }
-        } catch (_) {
-          // Transient network blip during polling; retry on next tick
-        }
-      }, 2000);
+      persistPairingSession(session);
+      attachPairingPolling(session);
 
       return {
         ok: true,
@@ -814,14 +988,20 @@
       }
 
       if (msg.type === 'GMAH_OMNI_GET_STATUS') {
-        if (typeof sendResponse === 'function') sendResponse({ ok: true, status: getBridgeStatus() });
-        return false;
+        resumePersistedPairingIfAny(() => {
+          if (typeof sendResponse === 'function') sendResponse({ ok: true, status: getBridgeStatus() });
+        });
+        return true;
       }
 
       if (msg.type === 'GMAH_OMNI_RECONNECT') {
         loadSettings(() => {
-          connect(true);
-          if (typeof sendResponse === 'function') sendResponse({ ok: true, status: getBridgeStatus() });
+          resumePersistedPairingIfAny((wasPairing) => {
+            if (!wasPairing || settings.omniToken) {
+              connect(true);
+            }
+            if (typeof sendResponse === 'function') sendResponse({ ok: true, status: getBridgeStatus() });
+          });
         });
         return true;
       }
@@ -898,6 +1078,7 @@
     }
 
     function ensureConnected() {
+      resumePersistedPairingIfAny();
       if (connState === 'pairing' || connState === 'auth_error') return;
       if (!ws || (ws.readyState !== 0 && ws.readyState !== 1)) {
         connect(false);
@@ -906,12 +1087,16 @@
 
     function init() {
       loadSettings(() => {
-        connect(false);
+        resumePersistedPairingIfAny((resumed) => {
+          if (!resumed || settings.omniToken) {
+            connect(false);
+          }
+        });
       });
     }
 
     function destroy() {
-      cancelActivePairing();
+      cancelActivePairing(true);
       closeSocket();
       connState = 'disconnected';
     }

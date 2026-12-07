@@ -554,6 +554,158 @@ function runTests(test) {
 
     bgBridge.destroy();
   });
+
+  test('bg bridge: enforces strict Chrome V8 WebIDL timer/fetch binding (zero Illegal invocation) & survives MV3 SW restart during pairing', async () => {
+    const sockets = [];
+    class FakeWS {
+      constructor(url) {
+        this.url = url;
+        this.readyState = 1;
+        this.sent = [];
+        sockets.push(this);
+        Promise.resolve().then(() => {
+          if (this.onopen) this.onopen();
+        });
+      }
+      send(raw) {
+        this.sent.push(JSON.parse(raw));
+      }
+      close() {
+        this.readyState = 3;
+      }
+    }
+
+    const storageData = {};
+    let keepAlivePings = 0;
+    const mockChrome = {
+      runtime: {
+        lastError: null,
+        getPlatformInfo(cb) {
+          keepAlivePings += 1;
+          if (cb) cb({ os: 'win' });
+        }
+      },
+      storage: {
+        local: {
+          get(_keys, cb) {
+            cb(Object.assign({}, storageData));
+          },
+          set(patch, cb) {
+            Object.assign(storageData, patch);
+            if (cb) cb();
+          },
+          remove(keys, cb) {
+            for (const k of keys) delete storageData[k];
+            if (cb) cb();
+          }
+        }
+      },
+      tabs: {
+        query(_q, cb) { cb([]); },
+        create(_props, cb) { if (cb) cb({ id: 99, url: _props.url }); }
+      }
+    };
+
+    // Simulate real Chrome V8 WebIDL host methods that throw Illegal invocation if `this` is a wrapper object!
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    const origSetInterval = globalThis.setInterval;
+    const origClearInterval = globalThis.clearInterval;
+    const activeIntervals = [];
+
+    function assertWebIDLThis(ctx, fnName) {
+      if (ctx !== undefined && ctx !== globalThis) {
+        throw new TypeError(`Illegal invocation on ${fnName}`);
+      }
+    }
+    globalThis.setTimeout = function (fn, ms) {
+      assertWebIDLThis(this, 'setTimeout');
+      return origSetTimeout(fn, Math.min(Number(ms) || 0, 15));
+    };
+    globalThis.clearTimeout = function (id) {
+      assertWebIDLThis(this, 'clearTimeout');
+      return origClearTimeout(id);
+    };
+    globalThis.setInterval = function (fn) {
+      assertWebIDLThis(this, 'setInterval');
+      activeIntervals.push(fn);
+      return activeIntervals.length;
+    };
+    globalThis.clearInterval = function () {
+      assertWebIDLThis(this, 'clearInterval');
+    };
+
+    let approved = false;
+    const prevFetch = globalThis.fetch;
+    globalThis.fetch = async function (url) {
+      assertWebIDLThis(this, 'fetch');
+      if (String(url).endsWith('/agent/pair/start')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            code: 'SJ3C-AET3',
+            poll_token: 'poll_secret_v231',
+            approve_url: 'https://mcp.wmxs.cloud/agents?code=SJ3C-AET3',
+            expires_in: 600
+          })
+        };
+      }
+      if (String(url).endsWith('/agent/pair/poll')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () =>
+            approved
+              ? { status: 'approved', name: 'mypc-chrome', token: 'tok_after_sw_restart' }
+              : { status: 'pending', name: 'mypc-chrome' }
+        };
+      }
+      throw new Error('unexpected url: ' + url);
+    };
+
+    try {
+      // SW Instance #1 starts pairing (using real globalThis timers & fetch with WebIDL `this` enforcement!)
+      const sw1 = createOmniBgBridge({ chromeApi: mockChrome, WebSocketImpl: FakeWS });
+      sw1.init();
+      await new Promise((r) => origSetTimeout(r, 10));
+      assert.ok(
+        /^chrome-(win|mac|linux|pc)-[a-z0-9]+$/.test(sw1.getBridgeStatus().browser_name),
+        `First install must generate unique per-PC browser name, got: ${sw1.getBridgeStatus().browser_name}`
+      );
+
+      const started = await sw1.startPairing('https://mcp.wmxs.cloud', 'mypc-chrome');
+      assert.strictEqual(started.code, 'SJ3C-AET3');
+      assert.ok(storageData.gmah_omni_pairing_v1, 'pairing session must be persisted in chrome.storage.local');
+
+      // Simulate Chrome killing MV3 Service Worker #1 while user logs into /agents (>30s)
+      sw1.destroy();
+
+      // User clicks "Approve" on /agents while SW is dead!
+      approved = true;
+
+      // User opens Popup -> wakes fresh Service Worker Instance #2!
+      const sw2 = createOmniBgBridge({ chromeApi: mockChrome, WebSocketImpl: FakeWS });
+      await new Promise((resolve) => {
+        sw2.handleRuntimeMessage({ type: 'GMAH_OMNI_GET_STATUS' }, {}, () => resolve());
+      });
+      await new Promise((r) => origSetTimeout(r, 20));
+
+      assert.ok(keepAlivePings >= 1, 'must ping chrome.runtime.getPlatformInfo during pairing poll');
+      assert.strictEqual(storageData.gmah_omni_pairing_v1, undefined, 'completed pairing session must be cleaned up');
+      assert.strictEqual(storageData[D.STORAGE_KEY].omniToken, 'tok_after_sw_restart');
+      assert.strictEqual(sockets.length >= 1, true, 'SW #2 must immediately connect WebSocket after recovering paired token');
+      assert.strictEqual(sockets[sockets.length - 1].sent[0].type, 'hello', 'must send hello immediately on WS open');
+      assert.strictEqual(sockets[sockets.length - 1].sent[0].token, 'tok_after_sw_restart');
+      sw2.destroy();
+    } finally {
+      globalThis.setTimeout = origSetTimeout;
+      globalThis.clearTimeout = origClearTimeout;
+      globalThis.setInterval = origSetInterval;
+      globalThis.clearInterval = origClearInterval;
+      globalThis.fetch = prevFetch;
+    }
+  });
 }
 
 module.exports = { runTests };

@@ -275,7 +275,13 @@
     const doc = opts.doc || (typeof document !== 'undefined' ? document : null);
     const win = opts.win || (typeof window !== 'undefined' ? window : null);
     const nowFn = typeof opts.now === 'function' ? opts.now : () => Date.now();
-    const timers = Object.assign({ setTimeout, clearTimeout, setInterval, clearInterval }, opts.timers || {});
+    const rawTimers = opts.timers || {};
+    const timers = {
+      setTimeout: rawTimers.setTimeout ? (...a) => rawTimers.setTimeout(...a) : (...a) => setTimeout(...a),
+      clearTimeout: rawTimers.clearTimeout ? (...a) => rawTimers.clearTimeout(...a) : (...a) => clearTimeout(...a),
+      setInterval: rawTimers.setInterval ? (...a) => rawTimers.setInterval(...a) : (...a) => setInterval(...a),
+      clearInterval: rawTimers.clearInterval ? (...a) => rawTimers.clearInterval(...a) : (...a) => clearInterval(...a)
+    };
     const sendBg =
       typeof opts.sendToBackground === 'function'
         ? opts.sendToBackground

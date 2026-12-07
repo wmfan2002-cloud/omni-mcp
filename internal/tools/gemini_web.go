@@ -159,8 +159,15 @@ func (t *geminiWebTool) handleStatus(ctx context.Context, a geminiWebArgs) (*mcp
 					idleCount++
 				}
 			}
-			fmt.Fprintf(&sb, "- **%s**（v%s · 默认 %s · 并行上限 %d · 标签页 %d 个，其中空闲可用 %d 个）\n",
-				b.Name, orStr(b.Version, "dev"), mcpLabel, b.MaxParallelTabs, len(b.Tabs), idleCount)
+			hostMeta := ""
+			if b.Platform != "" {
+				hostMeta += b.Platform + " · "
+			}
+			if b.RemoteIP != "" {
+				hostMeta += "IP " + b.RemoteIP + " · "
+			}
+			fmt.Fprintf(&sb, "- **%s**（%sv%s · 默认 %s · 并行上限 %d · 标签页 %d 个，其中空闲可用 %d 个）\n",
+				b.Name, hostMeta, orStr(b.Version, "dev"), mcpLabel, b.MaxParallelTabs, len(b.Tabs), idleCount)
 			for j := 0; j < len(b.Tabs); j++ {
 				tb := b.Tabs[j]
 				flags := make([]string, 0, 4)

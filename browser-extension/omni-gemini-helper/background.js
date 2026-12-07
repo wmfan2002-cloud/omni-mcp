@@ -205,7 +205,13 @@
 
   function createBackgroundController(chromeApi, timers, clockFn) {
     const api = chromeApi || (typeof chrome !== 'undefined' ? chrome : null);
-    const t = Object.assign({ setInterval, clearInterval, setTimeout, clearTimeout }, timers || {});
+    const rawTimers = timers || {};
+    const t = {
+      setInterval: rawTimers.setInterval ? (...a) => rawTimers.setInterval(...a) : (...a) => setInterval(...a),
+      clearInterval: rawTimers.clearInterval ? (...a) => rawTimers.clearInterval(...a) : (...a) => clearInterval(...a),
+      setTimeout: rawTimers.setTimeout ? (...a) => rawTimers.setTimeout(...a) : (...a) => setTimeout(...a),
+      clearTimeout: rawTimers.clearTimeout ? (...a) => rawTimers.clearTimeout(...a) : (...a) => clearTimeout(...a)
+    };
     const nowFn = typeof clockFn === 'function' ? clockFn : () => Date.now();
     const ports = new Map(); // tabId -> port
     const portMeta = new Map(); // tabId -> { connectedAt, lastPongAt, rotateSent }

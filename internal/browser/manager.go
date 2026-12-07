@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
 	"slices"
@@ -51,6 +52,8 @@ type TabInfo struct {
 // BrowserSnapshot 描述一个在线的浏览器扩展实例。
 type BrowserSnapshot struct {
 	Name            string    `json:"name"`
+	Platform        string    `json:"platform,omitempty"`
+	RemoteIP        string    `json:"remote_ip,omitempty"`
 	Version         string    `json:"version,omitempty"`
 	DefaultMCPApp   string    `json:"default_mcp_app,omitempty"`
 	MaxParallelTabs int       `json:"max_parallel_tabs"`
@@ -117,6 +120,7 @@ type wsMessage struct {
 	ID              string          `json:"id,omitempty"`
 	Role            string          `json:"role,omitempty"`
 	Name            string          `json:"name,omitempty"`
+	Platform        string          `json:"platform,omitempty"`
 	Token           string          `json:"token,omitempty"`
 	Version         string          `json:"version,omitempty"`
 	ServerVersion   string          `json:"server_version,omitempty"`
@@ -165,6 +169,8 @@ type dispatchRPCResult struct {
 
 type clientConn struct {
 	name            string
+	platform        string
+	remoteIP        string
 	version         string
 	defaultMCPApp   string
 	maxParallelTabs int
@@ -317,6 +323,8 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	client := &clientConn{
 		name:            hello.Name,
+		platform:        strings.TrimSpace(hello.Platform),
+		remoteIP:        extractClientIP(r),
 		version:         strings.TrimSpace(hello.Version),
 		defaultMCPApp:   strings.TrimLeft(strings.TrimSpace(hello.DefaultMCPApp), "@"),
 		maxParallelTabs: maxTabs,
@@ -543,6 +551,8 @@ func (m *Manager) Browsers() []BrowserSnapshot {
 	for _, c := range m.clients {
 		out = append(out, BrowserSnapshot{
 			Name:            c.name,
+			Platform:        c.platform,
+			RemoteIP:        c.remoteIP,
 			Version:         c.version,
 			DefaultMCPApp:   c.defaultMCPApp,
 			MaxParallelTabs: c.maxParallelTabs,
@@ -996,4 +1006,23 @@ func newID(prefix string) string {
 		panic("browser: crypto/rand unavailable: " + err.Error())
 	}
 	return prefix + hex.EncodeToString(buf)
+}
+
+func extractClientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		first, _, _ := strings.Cut(xff, ",")
+		if ip := strings.TrimSpace(first); ip != "" {
+			return ip
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		return xri
+	}
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
 }
