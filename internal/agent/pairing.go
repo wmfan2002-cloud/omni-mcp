@@ -312,9 +312,13 @@ func (m *Manager) RevokeDevice(name string) error {
 	delete(m.paired, name)
 	err := m.savePairedLocked()
 	active := m.hosts[name]
+	revokeHook := m.onRevoke
 	m.mu.Unlock()
 	if active != nil {
 		closeHost(active, "device revoked by Hub administrator")
+	}
+	if revokeHook != nil {
+		revokeHook(name)
 	}
 	if err != nil {
 		return err
@@ -382,6 +386,21 @@ func (m *Manager) ListDevices() []DeviceRecord {
 		rec.AllowExec = h.info.AllowExec
 		byName[name] = rec
 	}
+	extProbe := m.extOnline
+	if extProbe != nil {
+		for name, rec := range byName {
+			if rec.Online {
+				continue
+			}
+			if online, detail := extProbe(name); online {
+				rec.Online = true
+				if rec.Workdir == "" {
+					rec.Workdir = detail
+				}
+				byName[name] = rec
+			}
+		}
+	}
 	out := make([]DeviceRecord, 0, len(byName))
 	for _, rec := range byName {
 		out = append(out, rec)
@@ -398,6 +417,11 @@ func (m *Manager) ListDevices() []DeviceRecord {
 // HandlePairStart serves POST /agent/pair/start.
 func (m *Manager) HandlePairStart(baseURL string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		setPairCORS(w, r)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -423,6 +447,11 @@ func (m *Manager) HandlePairStart(baseURL string) http.HandlerFunc {
 // HandlePairPoll serves POST /agent/pair/poll.
 func (m *Manager) HandlePairPoll() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		setPairCORS(w, r)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -444,6 +473,16 @@ func writePairJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(value)
+}
+
+func setPairCORS(w http.ResponseWriter, r *http.Request) {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if strings.HasPrefix(origin, "chrome-extension://") || strings.HasPrefix(origin, "moz-extension://") {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Vary", "Origin")
+		w.Header().Set("Access-Control-Allow-Methods", "POST, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+	}
 }
 
 func extractRemoteIP(r *http.Request) string {

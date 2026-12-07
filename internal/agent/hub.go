@@ -37,6 +37,8 @@ type Manager struct {
 	paired    map[string]PairedDevice
 	pending   map[string]*pendingPair
 	changed   func([]Info)
+	onRevoke  func(string)
+	extOnline func(string) (bool, string)
 	closed    bool
 	closeErr  error
 }
@@ -68,6 +70,37 @@ func (m *Manager) ReserveNames(names []string) {
 	for _, name := range names {
 		m.reserved[name] = true
 	}
+}
+
+// SetRevokeHook registers an optional callback invoked when a Hub-paired device is revoked.
+func (m *Manager) SetRevokeHook(fn func(name string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onRevoke = fn
+}
+
+// SetExternalOnlineProbe registers an optional probe (e.g. browser bridge) so Hub-paired
+// browser extensions also show live online status in /agents.
+func (m *Manager) SetExternalOnlineProbe(fn func(name string) (online bool, detail string)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.extOnline = fn
+}
+
+// VerifyDeviceToken checks whether rawToken matches an env token or Hub-paired device token for name.
+func (m *Manager) VerifyDeviceToken(name, rawToken string) bool {
+	name = strings.TrimSpace(name)
+	rawToken = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(rawToken), "Bearer "))
+	if !validAgentName.MatchString(name) || name == "local" || rawToken == "" {
+		return false
+	}
+	configured, ok := m.authorizeRequest(name, "Bearer "+rawToken)
+	return configured && ok
+}
+
+// TouchDeviceSeen updates LastSeenAt and OS metadata for a Hub-paired device or browser extension.
+func (m *Manager) TouchDeviceSeen(name, osLabel string) {
+	m.recordDeviceSeen(strings.TrimSpace(name), strings.TrimSpace(osLabel))
 }
 
 // Enabled reports whether Agent access is enabled via static env tokens or Hub dynamic pairing.

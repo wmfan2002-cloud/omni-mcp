@@ -29,6 +29,9 @@ jobs:
         run: |
           go vet ./...
           go test ./... -count=1
+      - name: Test Companion Browser Extension (MV3 & Bridge Suite)
+        if: runner.os == 'Linux'
+        run: node browser-extension/omni-gemini-helper/tests/run_all.js
       - name: Vet and Test (macOS Agent & Desktop)
         if: runner.os == 'macOS'
         run: |

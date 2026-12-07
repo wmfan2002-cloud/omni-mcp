@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"omni-mcp/internal/audit"
+	"omni-mcp/internal/browser"
 	"omni-mcp/internal/config"
 	"omni-mcp/internal/fleet"
 	"omni-mcp/internal/mcp"
@@ -33,7 +34,9 @@ type Deps struct {
 	// Media 是可选的临时媒体仓库；仅 tools.fs.image_url.enabled 时非 nil，
 	// 此时 read 才暴露 image_url 参数。
 	Media *media.Store
-	Log   *slog.Logger
+	// Browser 管理已连接的 Gemini 网页端自动化浏览器扩展，用于并行派发网页子任务。
+	Browser *browser.Manager
+	Log     *slog.Logger
 
 	localOnce  sync.Once
 	localFleet *fleet.Fleet
@@ -54,6 +57,9 @@ func All(d *Deps) []mcp.Handler {
 		&globTool{d: d},
 		&gitInspectTool{d: d},
 		&checkpointTool{d: d},
+	}
+	if d.Browser != nil {
+		candidates = append(candidates, &geminiWebTool{d: d})
 	}
 	if d.serversEnabled() {
 		candidates = append(candidates, &serversTool{d: d})

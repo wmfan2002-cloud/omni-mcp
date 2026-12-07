@@ -1,0 +1,53 @@
+{
+  "manifest_version": 3,
+  "name": "Omni-MCP Gemini Parallel Helper",
+  "version": "2.3.0",
+  "description": "Omni-MCP 配套 Gemini 网页端并行开发助手 v2.3.0（基于 KenEasy v2.2）：支持本地 Coding Agent 多标签页并行派单、自动触发 @MCP 标签、自动始终允许与后台防休眠。",
+  "permissions": [
+    "storage",
+    "tabs",
+    "alarms",
+    "scripting",
+    "notifications"
+  ],
+  "host_permissions": [
+    "https://gemini.google.com/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "https://*/*"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Omni-MCP Gemini Parallel Helper",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "defaults.js",
+        "hud.js",
+        "content.js",
+        "bridge_content.js"
+      ],
+      "css": [
+        "hud.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

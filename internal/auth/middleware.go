@@ -50,39 +50,58 @@ func (s *Server) Protect(next http.Handler) http.Handler {
 			s.challenge(w, "invalid_request", "缺少 Authorization: Bearer <token> 请求头")
 			return
 		}
-		// 静态令牌：给 curl 调试和不方便走 OAuth 的客户端留的后门（需显式配置）。
-		for _, st := range s.cfg.Auth.StaticTokens {
-			if st.Token != "" && subtle.ConstantTimeCompare([]byte(st.Token), []byte(raw)) == 1 {
-				next.ServeHTTP(w, mcp.RequestWithPrincipal(r, mcp.Principal{
-					Subject:        orDefault(st.Name, "static"),
-					Method:         "static",
-					AllowedTargets: append([]string(nil), st.AllowedTargets...),
-				}))
-				return
-			}
-		}
-		tok, ok := s.store.LookupAccessToken(raw)
+		p, errCode, errDesc, ok := s.verifyRawToken(raw)
 		if !ok {
-			s.challenge(w, "invalid_token", "令牌无效")
+			s.challenge(w, errCode, errDesc)
 			return
 		}
-		if tok.Expired() {
-			s.challenge(w, "invalid_token", "令牌已过期，请用 refresh_token 换新的")
-			return
-		}
-		// 受众核对：只记录不拒绝。自签自用场景下签发方就是本服务，
-		// 严格拒绝反而容易因为客户端把 resource 写成 base_url 少个 /mcp 而连不上。
-		if tok.Resource != "" && !s.resourceMatches(tok.Resource) {
-			s.log.Warn("令牌的 resource 与本服务不一致", "token_resource", tok.Resource, "expected", s.base()+"/mcp")
-		}
-		next.ServeHTTP(w, mcp.RequestWithPrincipal(r, mcp.Principal{
-			Subject:        tok.Subject,
-			ClientID:       tok.ClientID,
-			TokenID:        tok.Hash[:12],
-			Method:         "oauth",
-			AllowedTargets: s.allowedTargetsForClient(tok.ClientID),
-		}))
+		next.ServeHTTP(w, mcp.RequestWithPrincipal(r, p))
 	})
+}
+
+// VerifyToken 校验静态 Bearer 令牌或未过期的 OAuth 2.1 访问令牌（供浏览器插件 WebSocket 握手复用）。
+func (s *Server) VerifyToken(raw string) (mcp.Principal, bool) {
+	if !s.cfg.Auth.Enabled {
+		return mcp.Principal{Subject: "anonymous", Method: "disabled"}, true
+	}
+	raw = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "Bearer "))
+	if raw == "" {
+		return mcp.Principal{}, false
+	}
+	p, _, _, ok := s.verifyRawToken(raw)
+	return p, ok
+}
+
+func (s *Server) verifyRawToken(raw string) (mcp.Principal, string, string, bool) {
+	// 静态令牌：给 curl 调试、桌面端本机网关与浏览器桥接客户端使用（需显式配置）。
+	for _, st := range s.cfg.Auth.StaticTokens {
+		if st.Token != "" && subtle.ConstantTimeCompare([]byte(st.Token), []byte(raw)) == 1 {
+			return mcp.Principal{
+				Subject:        orDefault(st.Name, "static"),
+				Method:         "static",
+				AllowedTargets: append([]string(nil), st.AllowedTargets...),
+			}, "", "", true
+		}
+	}
+	tok, ok := s.store.LookupAccessToken(raw)
+	if !ok {
+		return mcp.Principal{}, "invalid_token", "令牌无效", false
+	}
+	if tok.Expired() {
+		return mcp.Principal{}, "invalid_token", "令牌已过期，请用 refresh_token 换新的", false
+	}
+	// 受众核对：只记录不拒绝。自签自用场景下签发方就是本服务，
+	// 严格拒绝反而容易因为客户端把 resource 写成 base_url 少个 /mcp 而连不上。
+	if tok.Resource != "" && !s.resourceMatches(tok.Resource) {
+		s.log.Warn("令牌的 resource 与本服务不一致", "token_resource", tok.Resource, "expected", s.base()+"/mcp")
+	}
+	return mcp.Principal{
+		Subject:        tok.Subject,
+		ClientID:       tok.ClientID,
+		TokenID:        tok.Hash[:12],
+		Method:         "oauth",
+		AllowedTargets: s.allowedTargetsForClient(tok.ClientID),
+	}, "", "", true
 }
 
 // allowedTargetsForClient 解析 OAuth 客户端的 target 白名单。

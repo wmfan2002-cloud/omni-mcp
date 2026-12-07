@@ -138,6 +138,7 @@ Agent 按设备名使用独立令牌，校验 TLS 证书并自动重试断开的
 - **免开启命令权限的只读 Git 检查与提交审查（`git_inspect`）**：即使桌面 Agent 未开启 `--allow-exec`，也可安全查看 `status`、`diff`、`log`、`show` 以及一键生成 P0–P3 提交代码审查上下文（`review`），且 `servers` 自动探测工作区内的 `AGENTS.md` / `CLAUDE.md` 规范文件。
 - **幻觉工具名与权限自愈引导**：自动兼容带前缀工具调用，对编造的工具名（如 `edit_file`、`grep`）返回一对一替代指引而不触发协议断连；路径越界或未开启 `--allow-exec` 时直接返回当前已登记的允许目录并引导改用原生文件工具。
 - **跨会话 / 跨账号交接检查点（`checkpoint`）**：按用户隔离保存带 16 KB 省流预算门禁的结构化任务检查点（目标、已完成与验证、关键决定、关联文件、下一步待办），换窗口、换账号或换 AI 客户端都能一轮恢复上下文。
+- **网页版 Gemini 多标签页并行开发桥接（`gemini_web` + `browser-extension/omni-gemini-helper/`）**：本地 Coding Agent（Claude Code / Codex / Cursor 等）可通过内置 `gemini_web` 工具（`status` / `dispatch` 单任务与最多 8 路批量并行 / `wait` / `cancel`）配合配套 Chrome 扩展 `Omni-MCP Gemini Parallel Helper`（基于 KenEasy Auto-Helper 扩展），复用现有 `/agent/ws?role=browser` WebSocket 通道免改 Nginx 配置与 `/agents` 一键配对，自动在后台创建或分配独立 `gemini.google.com/app` 标签页（跳过含未发送草稿的标签页）、自动输入 `@mcp_app` 触发 Connected App 标签芯片、全程自动点击 MCP 工具写入授权确认卡片，并在检测到 `【任务完成】` 与 DOM 稳定后将精简结果与自动放行计数回传给本地 Agent。
 
 Agent 内部使用 Go `os.Root`，文件操作会拒绝越过每个注册目录的符号链接/reparse-point 路径。目录白名单适用于 Hub 的原生文件、搜索与 glob 工具。
 

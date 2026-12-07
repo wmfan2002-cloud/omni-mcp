@@ -18,6 +18,7 @@ import (
 	"omni-mcp/internal/agent"
 	"omni-mcp/internal/audit"
 	"omni-mcp/internal/auth"
+	"omni-mcp/internal/browser"
 	"omni-mcp/internal/config"
 	"omni-mcp/internal/fleet"
 	"omni-mcp/internal/mcp"
@@ -120,6 +121,18 @@ func BuildWithOptions(cfg *config.Config, log *slog.Logger, opts BuildOptions) (
 	}
 	deviceFleet.SetAgentControl(agents)
 	deviceFleet.SetAgentEnabled(agents.Enabled())
+	browsers := browser.NewManager(browser.Options{
+		ServerVersion: Version,
+		AuthVerifier: func(rawToken string) bool {
+			_, ok := authSrv.VerifyToken(rawToken)
+			return ok
+		},
+		DeviceVerifier: agents.VerifyDeviceToken,
+		OnDeviceSeen:   agents.TouchDeviceSeen,
+		Log:            log,
+	})
+	agents.SetRevokeHook(browsers.Disconnect)
+	agents.SetExternalOnlineProbe(browsers.ProbeOnline)
 	deps := &tools.Deps{
 		Cfg:       cfg,
 		Paths:     policy.NewPathGuard(cfg.Policy, cfg.Tools.Shell.DefaultWorkdir),
@@ -129,6 +142,7 @@ func BuildWithOptions(cfg *config.Config, log *slog.Logger, opts BuildOptions) (
 		Procs:     tools.NewProcManager(cfg.Tools.Shell.MaxBackground),
 		Fleet:     deviceFleet,
 		Upstreams: upMgr,
+		Browser:   browsers,
 		Log:       log,
 	}
 	if iu := cfg.Tools.FS.ImageURL; iu.Enabled {
@@ -165,7 +179,14 @@ func BuildWithOptions(cfg *config.Config, log *slog.Logger, opts BuildOptions) (
 	mux.Handle("/mcp", authSrv.Protect(transport))
 	// 有些客户端习惯在末尾带斜杠。
 	mux.Handle("/mcp/", authSrv.Protect(transport))
-	mux.Handle("/agent/ws", agents)
+	mux.HandleFunc("/agent/ws", func(w http.ResponseWriter, r *http.Request) {
+		if browser.IsBrowserWSRequest(r) {
+			browsers.ServeHTTP(w, r)
+			return
+		}
+		agents.ServeHTTP(w, r)
+	})
+	mux.Handle("/browser/ws", browsers)
 	mux.HandleFunc("/agent/pair/start", agents.HandlePairStart(cfg.Server.BaseURL))
 	mux.HandleFunc("/agent/pair/poll", agents.HandlePairPoll())
 	agentsPortal := newAgentsPortal(cfg, authSrv, agents, log)
@@ -197,6 +218,7 @@ func BuildWithOptions(cfg *config.Config, log *slog.Logger, opts BuildOptions) (
 		Handler: withRecover(withRequestLog(log, mux)),
 		Tools:   mcpSrv.ToolNames(),
 		Close: func() {
+			browsers.Close()
 			agents.Close()
 			upMgr.Close()
 			if deps.Media != nil {

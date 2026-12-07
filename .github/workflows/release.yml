@@ -20,6 +20,22 @@ jobs:
           cache-dependency-path: go.sum
       - name: Test on Linux
         run: go test ./... -count=1
+      - name: Test and package Companion Chrome Extension
+        run: |
+          node browser-extension/omni-gemini-helper/tests/run_all.js
+          mkdir -p dist
+          python3 - <<'PY'
+          import os, zipfile
+          src = "browser-extension/omni-gemini-helper"
+          out = "dist/OmniMCP-Gemini-Extension.zip"
+          with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zf:
+              for root, dirs, files in os.walk(src):
+                  dirs[:] = [d for d in sorted(dirs) if d not in ("tests", ".git", "node_modules")]
+                  for f in sorted(files):
+                      full = os.path.join(root, f)
+                      rel = os.path.relpath(full, src)
+                      zf.write(full, os.path.join("omni-gemini-helper", rel))
+          PY
       - name: Build Linux and Windows release artifacts
         env:
           VERSION: ${{ github.ref_name }}
@@ -37,6 +53,7 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.exe
+            dist/*.zip
 
   build-macos:
     runs-on: macos-latest

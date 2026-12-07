@@ -1382,6 +1382,12 @@ var landingTmpl = template.Must(template.New("landing").Parse(`<!doctype html>
           catLabel: "代码审查",
           desc: "在无需开放任意 shell 执行权限的前提下，安全只读查看工作区 Git 状态、差异、日志及生成提交审查数据包。",
           sig: "参数: { target?: string, action: 'status'|'diff'|'log'|'show'|'review', ref?: string }"
+        },
+        gemini_web: {
+          cat: "fleet",
+          catLabel: "并行调度",
+          desc: "配合配套 Chrome 扩展并发调度最多 8 个网页版 Gemini 标签页协同开发（自动触发 @mcp_app 连接器芯片、全程自动点击工具写入允许并回收结果）。",
+          sig: "参数: { action: 'status'|'dispatch'|'wait'|'cancel', mcp_app?: string, tasks?: Task[], wait?: boolean }"
         }
       };
 

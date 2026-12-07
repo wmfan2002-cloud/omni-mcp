@@ -384,6 +384,10 @@ func buildUnknownToolGuidance(requested string, available []string) string {
 		if availSet["shell"] {
 			hint = "建议替代：执行命令请直接改用 `shell`（长耗时任务设 `run_in_background=true` 并配合 `shell_output`）。"
 		}
+	case strings.Contains(norm, "gemini") || strings.Contains(norm, "browser") || strings.Contains(norm, "dispatch"):
+		if availSet["gemini_web"] {
+			hint = "建议替代：查看或并行调度网页版 Gemini 标签页请直接改用 `gemini_web`（`action=\"status\" | \"dispatch\" | \"wait\" | \"cancel\"`）。"
+		}
 	}
 
 	var b strings.Builder

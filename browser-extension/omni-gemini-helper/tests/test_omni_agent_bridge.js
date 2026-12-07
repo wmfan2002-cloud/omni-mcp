@@ -1,0 +1,559 @@
+'use strict';
+
+const assert = require('assert');
+const D = require('../defaults.js');
+const { createOmniContentBridge, findMentionOption } = require('../bridge_content.js');
+const { createOmniBgBridge, buildWsEndpoint } = require('../bridge_bg.js');
+
+function makeSimpleElement(tag, props) {
+  const attrs = new Map();
+  const children = [];
+  const el = {
+    nodeType: 1,
+    tagName: String(tag || 'DIV').toUpperCase(),
+    className: '',
+    textContent: '',
+    innerText: '',
+    disabled: false,
+    hidden: false,
+    isConnected: true,
+    parentElement: null,
+    parentNode: null,
+    children,
+    style: { display: 'block', visibility: 'visible' },
+    classList: {
+      remove(cls) {
+        el.className = String(el.className || '')
+          .split(/\s+/)
+          .filter((c) => c && c !== cls)
+          .join(' ');
+      },
+      add(cls) {
+        const set = new Set(String(el.className || '').split(/\s+/).filter(Boolean));
+        set.add(cls);
+        el.className = Array.from(set).join(' ');
+      }
+    },
+    getAttribute(k) {
+      if (k === 'class') return el.className;
+      return attrs.has(k) ? attrs.get(k) : null;
+    },
+    setAttribute(k, v) {
+      if (k === 'class') el.className = String(v);
+      else attrs.set(k, String(v));
+    },
+    removeAttribute(k) {
+      attrs.delete(k);
+    },
+    getBoundingClientRect() {
+      return { left: 20, top: 20, width: 160, height: 42, right: 180, bottom: 62 };
+    },
+    getClientRects() {
+      return [{ width: 160, height: 42 }];
+    },
+    appendChild(child) {
+      if (child) {
+        child.parentElement = el;
+        child.parentNode = el;
+        children.push(child);
+      }
+      return child;
+    },
+    closest() {
+      return null;
+    },
+    focus() {},
+    click() {
+      if (typeof el.onclick === 'function') el.onclick();
+    },
+    dispatchEvent(ev) {
+      if (ev && ev.type === 'input' && typeof el.oninput === 'function') el.oninput(ev);
+      return true;
+    },
+    querySelectorAll() {
+      return [];
+    },
+    querySelector() {
+      return null;
+    }
+  };
+  Object.assign(el, props || {});
+  if (el.attrs && typeof el.attrs === 'object') {
+    for (const [k, v] of Object.entries(el.attrs)) attrs.set(k, String(v));
+  }
+  return el;
+}
+
+function runTests(test) {
+  test('omni defaults: sanitizes Hub URL, browser name, @MCP app name, and builds /agent/ws?role=browser endpoint', () => {
+    assert.strictEqual(D.sanitizeHubUrl('https://mcp.wmxs.cloud/mcp/'), 'https://mcp.wmxs.cloud');
+    assert.strictEqual(D.sanitizeHubUrl('http://127.0.0.1:8485/'), 'http://127.0.0.1:8485');
+    assert.strictEqual(D.sanitizeBrowserName('Local'), 'chrome-gemini');
+    assert.strictEqual(D.sanitizeBrowserName('My_Office PC!'), 'my-office-pc');
+    assert.strictEqual(D.sanitizeMcpAppName('@@m2f '), 'm2f');
+    assert.strictEqual(
+      buildWsEndpoint('https://mcp.wmxs.cloud/mcp'),
+      'wss://mcp.wmxs.cloud/agent/ws?role=browser'
+    );
+    assert.strictEqual(
+      buildWsEndpoint('http://127.0.0.1:8485'),
+      'ws://127.0.0.1:8485/agent/ws?role=browser'
+    );
+
+    const merged = D.mergeSettings({
+      omniHubUrl: 'mcp.wmxs.cloud/mcp',
+      omniBrowserName: '99-win',
+      omniDefaultMcpApp: '@omni-mcp',
+      omniMaxParallelTabs: 99
+    });
+    assert.strictEqual(merged.omniHubUrl, 'https://mcp.wmxs.cloud');
+    assert.strictEqual(merged.omniBrowserName, 'chrome-99-win');
+    assert.strictEqual(merged.omniDefaultMcpApp, 'omni-mcp');
+    assert.strictEqual(merged.omniMaxParallelTabs, 8);
+  });
+
+  test('content bridge: refuses overwriting tabs that hold unsent user text or attachment drafts (Web2Term guard)', async () => {
+    const editor = makeSimpleElement('DIV', {
+      className: 'ql-editor textarea new-input-ui',
+      innerText: '用户正在写一半的提示词',
+      textContent: '用户正在写一半的提示词',
+      attrs: { contenteditable: 'true', role: 'textbox' }
+    });
+    const doc = {
+      nodeType: 9,
+      title: 'Gemini',
+      body: {
+        nodeType: 1,
+        querySelectorAll(sel) {
+          if (sel.includes('ql-editor') || sel.includes('contenteditable')) return [editor];
+          return [];
+        }
+      }
+    };
+    const win = {
+      location: { href: 'https://gemini.google.com/app', hostname: 'gemini.google.com' },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' })
+    };
+
+    const bridge = createOmniContentBridge({ doc, win, sendToBackground() {} });
+    const status = bridge.getTabStatus();
+    assert.strictEqual(status.has_draft, true, 'must detect user unsent text draft');
+
+    const res = await bridge.dispatchTask({ task_id: 'gwt_1', prompt: '执行子任务' });
+    assert.strictEqual(res.accepted, false);
+    assert.ok(res.error.includes('草稿'), `expected draft protection error, got: ${res.error}`);
+  });
+
+  test('content bridge: triggers @m2f autocomplete chip, preserves chip on prompt append, and completes after 【任务完成】', async () => {
+    const sentBgMessages = [];
+    let currentNow = 10000;
+    let overlayVisible = false;
+    let chipInserted = false;
+    let stopVisible = false;
+    const assistantTurns = [];
+
+    const mentionItem = makeSimpleElement('MAT-OPTION', {
+      innerText: '@m2f',
+      textContent: '@m2f',
+      attrs: { role: 'option' },
+      onclick() {
+        chipInserted = true;
+        overlayVisible = false;
+        editor.children.length = 0;
+        const chipNode = makeSimpleElement('SPAN', { className: 'connected-app-chip', textContent: '@m2f' });
+        editor.appendChild(chipNode);
+        editor.textContent = '@m2f';
+        editor.innerText = '@m2f';
+      }
+    });
+
+    const overlayPane = makeSimpleElement('DIV', {
+      className: 'cdk-overlay-pane',
+      querySelectorAll(sel) {
+        if (overlayVisible && sel.includes('mat-option')) return [mentionItem];
+        return [];
+      }
+    });
+
+    const editor = makeSimpleElement('DIV', {
+      className: 'ql-editor textarea new-input-ui',
+      attrs: { contenteditable: 'true', role: 'textbox' },
+      oninput() {
+        if (String(editor.textContent || '').startsWith('@m2f') && !chipInserted) {
+          overlayVisible = true;
+        }
+      }
+    });
+
+    let sendClicked = false;
+    const sendBtn = makeSimpleElement('BUTTON', {
+      className: 'send-button',
+      attrs: { 'aria-label': 'Send message' },
+      onclick() {
+        sendClicked = true;
+        stopVisible = true;
+        win.location.href = 'https://gemini.google.com/app/chat_parallel_01';
+      }
+    });
+
+    const stopBtn = makeSimpleElement('BUTTON', {
+      className: 'stop-button',
+      attrs: { 'aria-label': 'Stop response' }
+    });
+
+    const doc = {
+      nodeType: 9,
+      title: 'Gemini',
+      createElement: (t) => makeSimpleElement(t),
+      createTextNode: (txt) => {
+        editor.textContent = (editor.textContent || '') + txt;
+        editor.innerText = editor.textContent;
+        return { nodeType: 3, textContent: txt };
+      },
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'insertText') {
+          editor.textContent = (editor.textContent || '') + val;
+          editor.innerText = editor.textContent;
+          if (val === '@m2f') overlayVisible = true;
+          return true;
+        }
+        return false;
+      },
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      body: {
+        nodeType: 1,
+        querySelectorAll(sel) {
+          if (sel.includes('cdk-overlay-pane')) return overlayVisible ? [overlayPane] : [];
+          if (sel.includes('ql-editor') || sel.includes('contenteditable')) return [editor];
+          if (sel.includes('stop-button') || (sel.includes('stop') && !sel.includes('send-button,'))) {
+            return stopVisible ? [stopBtn] : [];
+          }
+          if (sel.includes('send-button')) return !stopVisible ? [sendBtn] : [];
+          if (sel.includes('model-response')) return assistantTurns;
+          return [];
+        }
+      }
+    };
+
+    const win = {
+      location: { href: 'https://gemini.google.com/app', hostname: 'gemini.google.com' },
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' })
+    };
+
+    const mockEngine = {
+      stats: { allowCount: 1, continueCount: 0 },
+      settings: { idleSettleMs: 1200 },
+      circuitBreaker: { tripped: false },
+      isGenerating: false,
+      detectedModel: '2.5 Pro',
+      logs: [],
+      addLog(m) {
+        this.logs.push(m);
+      },
+      scan() {}
+    };
+
+    const bridge = createOmniContentBridge({
+      doc,
+      win,
+      now: () => currentNow,
+      engine: mockEngine,
+      sendToBackground(msg) {
+        sentBgMessages.push(msg);
+      }
+    });
+
+    const dispRes = await bridge.dispatchTask({
+      task_id: 'gwt_parallel_01',
+      mcp_app: 'm2f',
+      use_mention: true,
+      prompt: '重构 auth 模块并写入检查点'
+    });
+
+    assert.strictEqual(dispRes.accepted, true, `dispatch failed: ${JSON.stringify(dispRes)}`);
+    assert.strictEqual(dispRes.mention_chip_selected, true, 'must select @m2f Connected App chip');
+    assert.strictEqual(sendClicked, true, 'must click Send button');
+    assert.strictEqual(editor.children.length >= 1, true, 'must preserve chip child node when appending prompt');
+    assert.ok(editor.textContent.includes('重构 auth 模块'), 'prompt body must be appended after @m2f chip');
+
+    // Simulate KenEasy auto-clicking 2 MCP "Always Allow" confirmations while tool executes
+    mockEngine.stats.allowCount = 3;
+    currentNow += 1000;
+    bridge.checkActiveTaskProgress();
+
+    // Simulate Gemini finishing stream with 【任务完成】
+    stopVisible = false;
+    assistantTurns.push(
+      makeSimpleElement('MODEL-RESPONSE', {
+        innerText: '已通过 m2f 完成重构并通过单测。\n【任务完成】',
+        textContent: '已通过 m2f 完成重构并通过单测。\n【任务完成】'
+      })
+    );
+    currentNow += 500;
+    bridge.checkActiveTaskProgress(); // Sees new turn, starts settle timer
+    currentNow += 1500;
+    bridge.checkActiveTaskProgress(); // Passes settle gate -> completed!
+
+    const completedMsg = sentBgMessages.find(
+      (m) => m.type === 'GMAH_OMNI_TASK_UPDATE' && m.state === 'completed'
+    );
+    assert.ok(completedMsg, 'must emit completed GMAH_OMNI_TASK_UPDATE');
+    assert.strictEqual(completedMsg.task_id, 'gwt_parallel_01');
+    assert.strictEqual(completedMsg.allow_clicks, 2, 'must report exact delta of auto-allow clicks');
+    assert.strictEqual(completedMsg.conversation_id, 'chat:chat_parallel_01');
+    assert.ok(completedMsg.response_text.includes('【任务完成】'));
+    bridge.destroy();
+  });
+
+  test('bg bridge: 1-click pairing, WS hello/ready, parallel tab allocation (skips draft tab & auto-opens background /app tab), and reconnect flush', async () => {
+    const sockets = [];
+    class FakeWS {
+      constructor(url) {
+        this.url = url;
+        this.readyState = 0;
+        this.sent = [];
+        sockets.push(this);
+      }
+      send(raw) {
+        this.sent.push(JSON.parse(raw));
+      }
+      close() {
+        this.readyState = 3;
+        if (this.onclose) this.onclose();
+      }
+      openServer() {
+        this.readyState = 1;
+        if (this.onopen) this.onopen();
+      }
+      receiveServer(obj) {
+        if (this.onmessage) this.onmessage({ data: JSON.stringify(obj) });
+      }
+    }
+
+    const storageData = {
+      [D.STORAGE_KEY]: D.mergeSettings({
+        omniBridgeEnabled: true,
+        omniHubUrl: 'https://mcp.wmxs.cloud',
+        omniBrowserName: 'mypc-chrome',
+        omniDefaultMcpApp: 'm2f',
+        omniMaxParallelTabs: 3,
+        omniAutoOpenTabs: true,
+        omniToken: ''
+      })
+    };
+
+    const openTabs = [
+      // Tab 10 has an unsent user draft -> MUST be skipped!
+      { id: 10, windowId: 1, url: 'https://gemini.google.com/app', title: 'Gemini', active: true, status: 'complete', hasDraft: true, busy: false },
+      // Tab 11 is idle landing -> gets Task 1
+      { id: 11, windowId: 1, url: 'https://gemini.google.com/app', title: 'Gemini', active: false, status: 'complete', hasDraft: false, busy: false }
+    ];
+    const createdUrls = [];
+    let nextTabId = 50;
+
+    const mockChrome = {
+      runtime: { lastError: null },
+      storage: {
+        local: {
+          get(_keys, cb) {
+            cb(Object.assign({}, storageData));
+          },
+          set(patch, cb) {
+            Object.assign(storageData, patch);
+            if (cb) cb();
+          }
+        }
+      },
+      scripting: {
+        insertCSS(_o, cb) { if (cb) cb(); },
+        executeScript(_o, cb) { if (cb) cb(); }
+      },
+      tabs: {
+        query(q, cb) {
+          if (q && q.url) {
+            cb(openTabs.filter((t) => t.url.startsWith('https://gemini.google.com')));
+          } else {
+            cb(openTabs);
+          }
+        },
+        create(props, cb) {
+          createdUrls.push(props);
+          const tab = {
+            id: ++nextTabId,
+            windowId: 1,
+            url: props.url,
+            title: 'Gemini',
+            active: Boolean(props.active),
+            status: 'complete',
+            hasDraft: false,
+            busy: false
+          };
+          if (props.url.startsWith('https://gemini.google.com')) {
+            openTabs.push(tab);
+          }
+          if (cb) cb(tab);
+        },
+        update(_id, _props, cb) {
+          if (cb) cb();
+        },
+        get(id, cb) {
+          cb(openTabs.find((t) => t.id === id) || null);
+        },
+        sendMessage(tabId, msg, cb) {
+          const tab = openTabs.find((t) => t.id === tabId);
+          if (!tab) {
+            cb(null);
+            return;
+          }
+          if (msg.type === 'GMAH_OMNI_TAB_PROBE') {
+            cb({
+              ok: true,
+              status: {
+                url: tab.url,
+                title: tab.title,
+                non_chat: false,
+                conversation_id: 'landing',
+                busy: Boolean(tab.busy),
+                has_draft: Boolean(tab.hasDraft),
+                active_task_id: tab.activeTaskId || '',
+                detected_model: '2.5 Pro',
+                breaker_tripped: false
+              }
+            });
+            return;
+          }
+          if (msg.type === 'GMAH_OMNI_DISPATCH') {
+            tab.busy = true;
+            tab.activeTaskId = msg.params.task_id;
+            tab.dispatchedParams = msg.params;
+            cb({
+              accepted: true,
+              state: 'running',
+              conversation_id: `chat:${msg.params.task_id}`,
+              conversation_url: `https://gemini.google.com/app/${msg.params.task_id}`
+            });
+            return;
+          }
+          cb({ ok: true });
+        }
+      }
+    };
+
+    let pollCallbacks = [];
+    const mockTimers = {
+      setTimeout: (fn, ms) => setTimeout(fn, Math.min(Number(ms) || 0, 20)),
+      clearTimeout: (id) => clearTimeout(id),
+      setInterval: (fn) => { pollCallbacks.push(fn); return pollCallbacks.length; },
+      clearInterval: () => {}
+    };
+
+    const mockFetch = async (url) => {
+      if (url.endsWith('/agent/pair/start')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            code: 'ABCD-2345',
+            poll_token: 'ptok_123',
+            approve_url: 'https://mcp.wmxs.cloud/agents?code=ABCD-2345'
+          })
+        };
+      }
+      if (url.endsWith('/agent/pair/poll')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            status: 'approved',
+            name: 'mypc-chrome',
+            token: 'paired_secret_token_999'
+          })
+        };
+      }
+      throw new Error('unexpected url ' + url);
+    };
+
+    const bgBridge = createOmniBgBridge({
+      chromeApi: mockChrome,
+      WebSocketImpl: FakeWS,
+      fetchImpl: mockFetch,
+      timers: mockTimers,
+      staggerMs: 0
+    });
+
+    // 1. Initiate 1-click pairing -> opens /agents?code=ABCD-2345 -> poll approves -> connects WS
+    const pairStart = await bgBridge.startPairing('https://mcp.wmxs.cloud', 'mypc-chrome');
+    assert.strictEqual(pairStart.code, 'ABCD-2345');
+    assert.ok(createdUrls.some((c) => c.url === 'https://mcp.wmxs.cloud/agents?code=ABCD-2345' && c.active === true));
+
+    await pollCallbacks[0](); // Trigger pairing poll -> approved -> connect(true)
+    assert.strictEqual(sockets.length, 1);
+    assert.strictEqual(sockets[0].url, 'wss://mcp.wmxs.cloud/agent/ws?role=browser');
+
+    await sockets[0].openServer();
+    await new Promise((r) => setImmediate(r));
+    const hello = sockets[0].sent.find((m) => m.type === 'hello');
+    assert.ok(hello, 'must send hello frame on WS open');
+    assert.strictEqual(hello.token, 'paired_secret_token_999');
+    assert.strictEqual(hello.name, 'mypc-chrome');
+
+    // Buffer a task completion while WS is not yet ready, then verify ready flushes it
+    bgBridge.handleRuntimeMessage(
+      {
+        type: 'GMAH_OMNI_TASK_UPDATE',
+        task_id: 'gwt_buffered',
+        state: 'completed',
+        response_text: '离线期间完成的任务'
+      },
+      { tab: { id: 11 } },
+      () => {}
+    );
+    sockets[0].receiveServer({ type: 'ready', name: 'mypc-chrome' });
+    assert.strictEqual(bgBridge.getBridgeStatus().connected, true);
+    assert.ok(
+      sockets[0].sent.some((m) => m.type === 'task_update' && m.task_id === 'gwt_buffered'),
+      'must flush buffered task_update immediately upon receiving ready'
+    );
+
+    // 2. Dispatch 2 parallel tasks:
+    // - Tab 10 has draft -> skipped!
+    // - Task A takes idle Tab 11
+    // - Task B finds no idle tab left -> auto-creates background Tab 52 (active: false) and dispatches there!
+    sockets[0].receiveServer({
+      type: 'request',
+      id: 'rpc_a',
+      method: 'dispatch_task',
+      params: { task_id: 'gwt_a', prompt: '子任务 A', use_mention: true }
+    });
+    sockets[0].receiveServer({
+      type: 'request',
+      id: 'rpc_b',
+      method: 'dispatch_task',
+      params: { task_id: 'gwt_b', prompt: '子任务 B', mcp_app: 'omni-mcp', use_mention: true }
+    });
+
+    await new Promise((r) => setTimeout(r, 30));
+
+    const respA = sockets[0].sent.find((m) => m.type === 'response' && m.id === 'rpc_a');
+    const respB = sockets[0].sent.find((m) => m.type === 'response' && m.id === 'rpc_b');
+    assert.ok(respA && respA.result && respA.result.accepted, `Task A must be accepted: ${JSON.stringify(respA)}`);
+    assert.ok(respB && respB.result && respB.result.accepted, `Task B must be accepted: ${JSON.stringify(respB)}`);
+    assert.notStrictEqual(respA.result.tab_id, 10, 'Draft tab #10 must NEVER be overwritten');
+    assert.strictEqual(respA.result.tab_id, 11, 'Task A must use idle tab #11');
+    assert.notStrictEqual(respB.result.tab_id, 11, 'Task B must get a separate parallel tab');
+    assert.ok(
+      createdUrls.some((c) => c.url === 'https://gemini.google.com/app' && c.active === false),
+      'Task B must open a non-intrusive background /app tab'
+    );
+
+    const tab11 = openTabs.find((t) => t.id === 11);
+    const tabB = openTabs.find((t) => t.id === respB.result.tab_id);
+    assert.strictEqual(tab11.dispatchedParams.mcp_app, 'm2f', 'Task A inherits default @m2f');
+    assert.strictEqual(tabB.dispatchedParams.mcp_app, 'omni-mcp', 'Task B uses explicit @omni-mcp');
+
+    bgBridge.destroy();
+  });
+}
+
+module.exports = { runTests };

@@ -1265,6 +1265,19 @@
                 <div id="miniAuditEmpty" class="empty-box" data-i18n="auditEmpty">暂无操作记录。连接 Hub 后，AI 对本机的每一次文件读写或命令调用都会实时显示在这里。</div>
               </div>
             </div>
+
+            <div class="card" style="margin-top:16px">
+              <div class="card-head">
+                <h2 class="card-title" data-i18n="extCardTitle">配套 Chrome 浏览器扩展（网页版 Gemini 多标签并行开发）</h2>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" id="copyExtHubBtn" class="btn btn-sm" data-i18n="extCopyUrlBtn">复制扩展桥接地址</button>
+                  <a href="https://github.com/wmfan2002-cloud/omni-mcp/releases/latest/download/OmniMCP-Gemini-Extension.zip" target="_blank" rel="noopener noreferrer" class="btn btn-plum btn-sm" style="text-decoration:none" data-i18n="extDownloadBtn">下载 Chrome 插件包</a>
+                </div>
+              </div>
+              <div style="font-size:12.5px;line-height:1.68;color:var(--charcoal)" data-i18n="extCardDescRemote">
+                让本地 Claude Code / Codex / Cursor 通过内置 gemini_web 工具并发调度最多 8 个真实 gemini.google.com 标签页：1) 下载解压插件并在 chrome://extensions 开启开发者模式加载；2) 点击浏览器插件图标，填入上方 Hub 地址并点「一键配对 Hub」；3) 本地 Agent 调用 gemini_web 并行派单，插件自动点选 @连接器芯片、全程自动点击 MCP 写入「允许」并回传结果。
+              </div>
+            </div>
           </section>
 
           <!-- VIEW 1B: Local Standalone Gateway (Zero-VPS Mode) -->
@@ -1464,6 +1477,19 @@
                     </label>
                   </div>
                 </div>
+              </div>
+            </div>
+
+            <div class="card" style="margin-top:16px">
+              <div class="card-head">
+                <h2 class="card-title" data-i18n="extCardTitle">配套 Chrome 浏览器扩展（网页版 Gemini 多标签并行开发）</h2>
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <button type="button" id="gwCopyExtHubBtn" class="btn btn-sm" data-i18n="extCopyUrlBtn">复制扩展桥接地址</button>
+                  <a href="https://github.com/wmfan2002-cloud/omni-mcp/releases/latest/download/OmniMCP-Gemini-Extension.zip" target="_blank" rel="noopener noreferrer" class="btn btn-plum btn-sm" style="text-decoration:none" data-i18n="extDownloadBtn">下载 Chrome 插件包</a>
+                </div>
+              </div>
+              <div style="font-size:12.5px;line-height:1.68;color:var(--charcoal)" data-i18n="extCardDescGateway">
+                本机独立网关已内置 gemini_web 并行桥接：1) 下载解压插件并在 chrome://extensions 开启开发者模式加载；2) 先将上方公网 HTTPS /mcp 地址添加到 Gemini 网页端自定义连接器；3) 在浏览器插件弹窗将 Hub 地址设为本机 http://127.0.0.1:8485（或公网隧道根地址）并粘贴上方 Static Bearer Token 保存，即可由本地 Coding Agent 并行调度多个 Gemini 标签页并自动放行工具确认。
               </div>
             </div>
           </section>
@@ -1773,7 +1799,12 @@
         gwStDownloading: '下载组件中…',
         gwStStarting: '启动中…',
         gwStRunning: '网关运行中',
-        gwStError: '启动异常'
+        gwStError: '启动异常',
+        extCardTitle: '配套 Chrome 浏览器扩展（网页版 Gemini 多标签并行开发）',
+        extCopyUrlBtn: '复制扩展桥接地址',
+        extDownloadBtn: '下载 Chrome 插件包',
+        extCardDescRemote: '让本地 Claude Code / Codex / Cursor 通过内置 gemini_web 工具并发调度最多 8 个真实 gemini.google.com 标签页：1) 下载解压插件并在 chrome://extensions 开启开发者模式加载；2) 点击浏览器插件图标，填入上方 Hub 地址并点「一键配对 Hub」；3) 本地 Agent 调用 gemini_web 并行派单，插件自动点选 @连接器芯片、全程自动点击 MCP 写入「允许」并回传结果。',
+        extCardDescGateway: '本机独立网关已内置 gemini_web 并行桥接：1) 下载解压插件并在 chrome://extensions 开启开发者模式加载；2) 先将上方公网 HTTPS /mcp 地址添加到 Gemini 网页端自定义连接器；3) 在浏览器插件弹窗将 Hub 地址设为本机 http://127.0.0.1:8485（或公网隧道根地址）并粘贴上方 Static Bearer Token 保存，即可由本地 Coding Agent 并行调度多个 Gemini 标签页并自动放行工具确认。'
       },
       en: {
         routeWebAi: 'Web AI',
@@ -1920,7 +1951,12 @@
         gwStDownloading: 'Downloading…',
         gwStStarting: 'Starting…',
         gwStRunning: 'Running',
-        gwStError: 'Error'
+        gwStError: 'Error',
+        extCardTitle: 'Companion Chrome Extension (Parallel Gemini Web Dispatch)',
+        extCopyUrlBtn: 'Copy Extension Bridge URL',
+        extDownloadBtn: 'Download Chrome Extension',
+        extCardDescRemote: 'Let local Claude Code / Codex / Cursor dispatch up to 8 parallel gemini.google.com tabs via gemini_web: 1) Unzip and load unpacked at chrome://extensions (Developer Mode); 2) Open the extension popup, paste your Hub URL, and click 1-Click Pair; 3) Dispatch parallel tasks—the extension auto-selects the @connector chip, auto-clicks MCP Allow prompts, and returns results.',
+        extCardDescGateway: 'Local Standalone Gateway embeds gemini_web out of the box: 1) Unzip and load unpacked at chrome://extensions; 2) Connect the public HTTPS /mcp URL above in Gemini Web; 3) In the extension popup, set Hub URL to http://127.0.0.1:8485 (or your tunnel origin) and paste the Static Bearer Token above to enable parallel Web Gemini workers.'
       }
     };
 
@@ -2772,6 +2808,32 @@
         showToast(lang === 'zh' ? '命令行已复制' : 'CLI command copied');
       } catch {
         showToast(lang === 'zh' ? '复制失败，请手动复制' : 'Copy failed', true);
+      }
+    };
+
+    $('copyExtHubBtn').onclick = async () => {
+      const raw = ($('hubInput').value || (state && state.profile && state.profile.hub) || '').trim().replace(/\/+$/, '');
+      if (!raw) {
+        showToast(lang === 'zh' ? '请先在上方填写 Hub 公网 HTTPS 地址' : 'Enter your Hub URL above first', true);
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(raw);
+        showToast(lang === 'zh' ? '已复制扩展桥接地址：' + raw : 'Extension Bridge URL copied: ' + raw);
+      } catch {
+        showToast(lang === 'zh' ? '复制失败' : 'Copy failed', true);
+      }
+    };
+
+    $('gwCopyExtHubBtn').onclick = async () => {
+      const gw = state && state.gateway;
+      const port = ($('gwPortInput').value || '8485').trim();
+      const raw = ((gw && (gw.local_url || gw.public_url)) || ('http://127.0.0.1:' + (port === '0' ? '8485' : port))).replace(/\/+$/, '');
+      try {
+        await navigator.clipboard.writeText(raw);
+        showToast(lang === 'zh' ? '已复制本机网关扩展桥接地址：' + raw : 'Gateway Bridge URL copied: ' + raw);
+      } catch {
+        showToast(lang === 'zh' ? '复制失败' : 'Copy failed', true);
       }
     };
 

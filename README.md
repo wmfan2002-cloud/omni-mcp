@@ -65,6 +65,8 @@ read(target="office-pc", path="D:\\Projects\\App\\README.md", ranges=["1-30", "8
 search(target="office-pc", path="D:\\Projects\\App", pattern="TODO")
 apply_patch(target="office-pc", patch="...")
 checkpoint(action="save", key="app-refactor", goal="...", next_steps="...")
+gemini_web(action="dispatch", mcp_app="m2f", tasks=[...], wait=true)
+```
 
 ## Built-in Context & Conversation Optimizations
 
@@ -73,7 +75,7 @@ checkpoint(action="save", key="app-refactor", goal="...", next_steps="...")
 - **Read-only Git inspection & commit review (`git_inspect`)**: Inspects `status`, `diff`, `log`, `show`, and structured commit `review` bundles on local, SSH, and desktop Agents **even when `--allow-exec` is disabled** (no shell, hooks, or external diff drivers).
 - **Self-healing tool & workspace guidance**: Normalizes accidental namespace prefixes (e.g. `omni-mcp.read`) and returns actionable self-correction hints (including registered `--allow-dir` roots) instead of stalling on hallucinated tool names or disabled shell permissions.
 - **Cross-chat & cross-account handoff (`checkpoint`)**: Saves and restores structured 16 KB-budgeted task checkpoints (`save` / `load` / `list` / `delete`) so new chats or alternate accounts resume work in one call.
-```
+- **Parallel Web Gemini orchestration (`gemini_web` + `browser-extension/omni-gemini-helper/`)**: Lets a local Coding Agent dispatch up to 8 parallel sub-tasks to real `gemini.google.com` tabs over `/agent/ws?role=browser` (zero Nginx edits, 1-click `/agents` pairing), automatically protecting user drafts, selecting the `@mcp_app` Connected App mention chip, auto-clicking MCP write confirmation prompts, and streaming completion summaries back to the local agent.
 
 The Agent can run automatically at user sign-in through Task Scheduler on Windows or a user service on Linux/macOS. It disappears from the target list while offline and automatically re-registers on reconnect.
 
