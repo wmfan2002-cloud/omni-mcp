@@ -7,7 +7,7 @@
 
   const STORAGE_KEY = (D && D.STORAGE_KEY) || 'gmah_settings_v1';
   const PAIRING_STORAGE_KEY = 'gmah_omni_pairing_v1';
-  const EXTENSION_VERSION = '2.3.6';
+  const EXTENSION_VERSION = '2.3.7';
   const WS_HEARTBEAT_MS = 18000;
   const ACTIVE_TASK_WATCHDOG_MS = 1400;
   const DISPATCH_STAGGER_MS = 650;
@@ -1649,6 +1649,7 @@
         active_task_id: String(st.active_task_id || ''),
         detected_mode: String(st.detected_mode || ''),
         detected_model: String(st.detected_model || ''),
+        progress_text: String(st.progress_text || ''),
         breaker_tripped: Boolean(st.breaker_tripped),
         breaker_reason: String(st.breaker_reason || '')
       };
@@ -2213,13 +2214,32 @@
       return new Promise((resolve) => timers.setTimeout(resolve, ms));
     }
 
-    function createBackgroundGeminiTab() {
+    function normalizeContinuationUrl(raw) {
+      const s = String(raw || '').trim();
+      if (!s) return '';
+      try {
+        const parsed = new URL(s);
+        if (parsed.protocol !== 'https:' || parsed.hostname !== 'gemini.google.com') return '';
+        if (!/^\/(?:u\/\d+\/)?app\/[a-zA-Z0-9_-]+/i.test(parsed.pathname || '')) return '';
+        return parsed.toString();
+      } catch (_) {
+        return '';
+      }
+    }
+
+    function extractConvSlug(rawUrl) {
+      const m = String(rawUrl || '').match(/\/app\/([a-zA-Z0-9_-]+)/i);
+      return m && m[1] ? m[1] : '';
+    }
+
+    function createBackgroundGeminiTab(initialUrl) {
       return new Promise((resolve, reject) => {
         if (!api || !api.tabs || typeof api.tabs.create !== 'function') {
           reject(new Error('浏览器不支持自动新建标签页 API'));
           return;
         }
-        api.tabs.create({ url: 'https://gemini.google.com/app', active: false }, (tab) => {
+        const openUrl = normalizeContinuationUrl(initialUrl) || 'https://gemini.google.com/app';
+        api.tabs.create({ url: openUrl, active: false }, (tab) => {
           const err = api.runtime && api.runtime.lastError;
           if (err || !tab || typeof tab.id !== 'number') {
             reject(new Error((err && err.message) || '创建后台 Gemini 标签页失败'));
@@ -2310,8 +2330,51 @@
       let targetTabId = 0;
       let createdColdTab = false;
       const requestedTabId = Number(params.tab_id) || 0;
+      const wantConvUrl = normalizeContinuationUrl(params.conversation_url);
+      const wantSlug = extractConvSlug(wantConvUrl);
+      const tabMatchesContinuation = (t) => {
+        if (!t || !wantSlug) return false;
+        const tabSlug = extractConvSlug(t.url) || String(t.conversation_id || '').replace(/^chat:/i, '');
+        return tabSlug === wantSlug;
+      };
 
-      if (requestedTabId > 0) {
+      if (wantConvUrl) {
+        // Multi-turn continuation: prefer the original tab if still on that conversation, else any open tab on that conversation,
+        // else automatically re-open the exact conversation URL in the background!
+        let contHit = null;
+        if (requestedTabId > 0) {
+          const byId = tabs.find((t) => t.tab_id === requestedTabId);
+          if (byId && (!wantSlug || tabMatchesContinuation(byId) || !extractConvSlug(byId.url))) {
+            contHit = byId;
+          }
+        }
+        if (!contHit && wantSlug) {
+          contHit = tabs.find((t) => tabMatchesContinuation(t) && !reservedTabs.has(t.tab_id)) || null;
+        }
+        if (contHit) {
+          if (contHit.busy) {
+            return { accepted: false, error: `续接的目标会话标签页 tab#${contHit.tab_id} 当前正忙` };
+          }
+          if (contHit.has_draft) {
+            return { accepted: false, error: `续接的目标会话标签页 tab#${contHit.tab_id} 含有未发送用户草稿，拒绝覆盖` };
+          }
+          if (contHit.breaker_tripped) {
+            return { accepted: false, error: `续接的目标会话标签页 tab#${contHit.tab_id} 已触发安全熔断` };
+          }
+          targetTabId = contHit.tab_id;
+        } else {
+          const reopened = await createBackgroundGeminiTab(wantConvUrl);
+          targetTabId = reopened.id;
+          createdColdTab = true;
+          reservedTabs.add(targetTabId);
+          try {
+            await waitForTabReady(targetTabId, NEW_TAB_READY_TIMEOUT_MS);
+          } catch (err) {
+            reservedTabs.delete(targetTabId);
+            return { accepted: false, error: String((err && err.message) || err) };
+          }
+        }
+      } else if (requestedTabId > 0) {
         const hit = tabs.find((t) => t.tab_id === requestedTabId);
         if (!hit) {
           return { accepted: false, error: `未找到指定的 Gemini 标签页 tab#${requestedTabId}` };
@@ -2732,6 +2795,7 @@
             active_task_id: String(st.active_task_id || ''),
             detected_mode: String(st.detected_mode || ''),
             detected_model: String(st.detected_model || ''),
+            progress_text: String(st.progress_text || ''),
             breaker_tripped: Boolean(st.breaker_tripped),
             breaker_reason: String(st.breaker_reason || '')
           });
@@ -2762,6 +2826,7 @@
           conversation_url: msg.conversation_url || '',
           detected_mode: msg.detected_mode || '',
           detected_model: msg.detected_model || '',
+          progress_text: String(msg.progress_text || ''),
           allow_clicks: Number(msg.allow_clicks) || 0,
           continue_clicks: Number(msg.continue_clicks) || 0,
           response_text: msg.response_text || '',

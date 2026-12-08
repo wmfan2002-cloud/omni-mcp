@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"omni-mcp/internal/audit"
 	"omni-mcp/internal/fleet"
 	"omni-mcp/internal/mcp"
 	"omni-mcp/internal/policy"
@@ -135,6 +136,21 @@ func (t *applyPatchTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.Ca
 			written = append(written, p.absPath)
 		}
 	}
+	totalAdd, totalDel := 0, 0
+	for _, p := range plans {
+		totalAdd += p.added
+		totalDel += p.removed
+	}
+	t.d.Audit.RecordChange(audit.ActionChange{
+		Tool:         "apply_patch",
+		Target:       auditTarget(target),
+		Action:       "patch",
+		Files:        written,
+		LinesAdded:   totalAdd,
+		LinesRemoved: totalDel,
+		Summary:      fmt.Sprintf("修改 %d 个文件 (+%d/-%d)", len(written), totalAdd, totalDel),
+		Diff:         a.Patch,
+	})
 	t.d.Log.Info("apply_patch 完成", "target", target.name, "files", len(plans), "user", cc.Principal.Subject)
 	return mcp.Text(label(target) + summarize(plans)).WithStructured(structuredPlans(auditTarget(target), plans, false)), nil
 }

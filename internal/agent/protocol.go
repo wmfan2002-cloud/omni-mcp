@@ -19,6 +19,7 @@ type message struct {
 	Shell     string          `json:"shell,omitempty"`
 	Workdir   string          `json:"workdir,omitempty"`
 	AllowExec bool            `json:"allow_exec,omitempty"`
+	ReadOnly  bool            `json:"read_only,omitempty"`
 	Deadline  int64           `json:"deadline,omitempty"`
 	Method    string          `json:"method,omitempty"`
 	Params    json.RawMessage `json:"params,omitempty"`
@@ -33,6 +34,7 @@ type Info struct {
 	Shell     string
 	Workdir   string
 	AllowExec bool
+	ReadOnly  bool
 }
 
 type host struct {

@@ -108,7 +108,7 @@ func BuildWithOptions(cfg *config.Config, log *slog.Logger, opts BuildOptions) (
 		for _, device := range devices {
 			hosts = append(hosts, fleet.Host{
 				Name: device.Name, Desc: device.OS + " Agent · " + device.Workdir, Workdir: device.Workdir,
-				Agent: true, Windows: device.OS == "windows", OS: device.OS, AllowExec: device.AllowExec,
+				Agent: true, Windows: device.OS == "windows", OS: device.OS, AllowExec: device.AllowExec, ReadOnly: device.ReadOnly,
 			})
 		}
 		deviceFleet.SetAgentHosts(hosts)

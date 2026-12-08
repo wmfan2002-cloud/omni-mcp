@@ -943,6 +943,8 @@
       gap: 10px;
       font-size: 12px;
     }
+    .audit-row.has-diff { cursor: pointer; }
+    .audit-row.has-diff:hover { background: var(--bg-hover); }
     .audit-row:last-child { border-bottom: none; }
     .audit-time {
       font-family: var(--font-mono);
@@ -971,6 +973,41 @@
       font-size: 11.5px;
       white-space: nowrap;
     }
+    .audit-diff-pill {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      margin-left: 8px;
+      border-radius: 5px;
+      border: 1px solid var(--plum-border);
+      background: var(--plum-soft);
+      color: var(--plum-ink);
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 600;
+      vertical-align: baseline;
+    }
+    .audit-diff-box {
+      grid-column: 1 / -1;
+      display: none;
+      margin-top: 6px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-well);
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.5;
+      max-height: 280px;
+      overflow: auto;
+      white-space: pre;
+    }
+    .audit-row.is-open .audit-diff-box { display: block; }
+    .diff-line { display: block; padding: 0 4px; border-radius: 3px; }
+    .diff-add { color: var(--ok); background: var(--ok-soft); }
+    .diff-del { color: var(--danger); background: var(--danger-soft); }
+    .diff-hunk { color: var(--plum-ink); font-weight: 600; }
+    .diff-meta { color: var(--muted); }
     .empty-box {
       padding: 28px 16px;
       text-align: center;
@@ -1227,6 +1264,17 @@
                 </div>
 
                 <div class="toggle-stack">
+                  <div id="readOnlyToggleCard" class="toggle-card">
+                    <div>
+                      <div class="toggle-title" data-i18n="roToggleTitle">只读安全模式（--read-only）</div>
+                      <div class="toggle-desc" data-i18n="roToggleDesc">开启后仅允许 AI 读取代码、检索与 Git 审查，禁止任何文件修改、删除或命令执行（适合纯代码审查与排障）。</div>
+                    </div>
+                    <label class="switch" aria-label="只读安全模式">
+                      <input id="readOnlyToggle" type="checkbox" />
+                      <span class="slider"></span>
+                    </label>
+                  </div>
+
                   <div id="execToggleCard" class="toggle-card">
                     <div>
                       <div class="toggle-title" data-i18n="execToggleTitle">允许 AI 执行终端命令（--allow-exec）</div>
@@ -1455,6 +1503,17 @@
                 </div>
 
                 <div class="toggle-stack">
+                  <div id="gwReadOnlyToggleCard" class="toggle-card">
+                    <div>
+                      <div class="toggle-title" data-i18n="roToggleTitle">只读安全模式（--read-only）</div>
+                      <div class="toggle-desc" data-i18n="roToggleDesc">开启后仅允许 AI 读取代码、检索与 Git 审查，禁止任何文件修改、删除或命令执行（适合纯代码审查与排障）。</div>
+                    </div>
+                    <label class="switch" aria-label="只读安全模式">
+                      <input id="gwReadOnlyToggle" type="checkbox" />
+                      <span class="slider"></span>
+                    </label>
+                  </div>
+
                   <div id="gwExecToggleCard" class="toggle-card">
                     <div>
                       <div class="toggle-title" data-i18n="execToggleTitle">允许 AI 执行终端命令（--allow-exec）</div>
@@ -1740,6 +1799,9 @@
         btnCancelPair: '取消配对',
         execOffShort: '默认关闭',
         execOnShort: '已开启',
+        roOnShort: '只读保护',
+        roToggleTitle: '只读安全模式（--read-only）',
+        roToggleDesc: '开启后仅允许 AI 读取代码、检索与 Git 审查，禁止任何文件修改、删除或命令执行（适合纯代码审查与排障）。',
         tokenPaired: '已配对',
         tokenMissing: '未配对',
         dirsCount: (n) => n + ' 个目录',
@@ -1892,6 +1954,9 @@
         btnCancelPair: 'Cancel Pairing',
         execOffShort: 'Disabled',
         execOnShort: 'Enabled',
+        roOnShort: 'Read-Only',
+        roToggleTitle: 'Read-Only Safety Mode (--read-only)',
+        roToggleDesc: 'Allow code reading, search, and read-only Git review while blocking all file edits, deletions, and shell commands.',
         tokenPaired: 'Paired',
         tokenMissing: 'Unpaired',
         dirsCount: (n) => n + (n === 1 ? ' folder' : ' folders'),
@@ -2046,11 +2111,17 @@
     }
 
     function updateExecDesc() {
-      const on = $('allowExecToggle').checked;
+      const ro = $('readOnlyToggle').checked;
+      $('gwReadOnlyToggle').checked = ro;
+      $('readOnlyToggleCard').classList.toggle('is-armed', ro);
+      $('gwReadOnlyToggleCard').classList.toggle('is-armed', ro);
+      $('allowExecToggle').disabled = ro;
+      $('gwAllowExecToggle').disabled = ro;
+      const on = $('allowExecToggle').checked && !ro;
       $('execDesc').textContent = on ? t('execOnDesc') : t('execOffDesc');
       $('execToggleCard').classList.toggle('is-armed', on);
       $('execGuardNotice').classList.toggle('show', on);
-      $('gwAllowExecToggle').checked = on;
+      $('gwAllowExecToggle').checked = $('allowExecToggle').checked;
       $('gwExecDesc').textContent = on ? t('execOnDesc') : t('execOffDesc');
       $('gwExecToggleCard').classList.toggle('is-armed', on);
     }
@@ -2130,7 +2201,7 @@
       $('gwKpiStateVal').textContent = gwLabel;
       $('gwKpiTunnelVal').textContent = tunnelShortLabel(gwActive ? gw.tunnel : selectedTunnel);
       $('gwKpiDirsVal').textContent = String((prof.allow_dirs || []).length);
-      $('gwKpiExecVal').textContent = prof.allow_exec ? t('execOnShort') : t('execOffShort');
+      $('gwKpiExecVal').textContent = prof.read_only ? t('roOnShort') : (prof.allow_exec ? t('execOnShort') : t('execOffShort'));
       $('gwNavBadge').textContent = gw.state === 'running' ? 'ON' : (gwActive ? '…' : 'OFF');
 
       $('cfBinaryBadge').textContent = gw.cloudflared_ready
@@ -2267,7 +2338,7 @@
 
     function buildAuditRow(ev) {
       const li = document.createElement('li');
-      li.className = 'audit-row';
+      li.className = ev.diff ? 'audit-row has-diff' : 'audit-row';
 
       const timeEl = document.createElement('span');
       timeEl.className = 'audit-time';
@@ -2289,11 +2360,42 @@
       const durEl = document.createElement('span');
       durEl.className = 'audit-dur';
       durEl.textContent = ev.duration_ms ? (ev.duration_ms + ' ms') : (ev.retry_in_sec ? ('retry ' + ev.retry_in_sec + 's') : '');
+      if (ev.diff) {
+        const pill = document.createElement('span');
+        pill.className = 'audit-diff-pill';
+        pill.textContent = 'Diff';
+        sumEl.appendChild(pill);
+      }
 
       li.appendChild(timeEl);
       li.appendChild(tagEl);
       li.appendChild(sumEl);
       li.appendChild(durEl);
+      if (ev.diff) {
+        const pre = document.createElement('pre');
+        pre.className = 'audit-diff-box';
+        String(ev.diff).split('\n').forEach((line) => {
+          const row = document.createElement('span');
+          if (line.startsWith('+++') || line.startsWith('---')) {
+            row.className = 'diff-line diff-meta';
+          } else if (line.startsWith('@@')) {
+            row.className = 'diff-line diff-hunk';
+          } else if (line.startsWith('+')) {
+            row.className = 'diff-line diff-add';
+          } else if (line.startsWith('-')) {
+            row.className = 'diff-line diff-del';
+          } else {
+            row.className = 'diff-line';
+          }
+          row.textContent = line;
+          pre.appendChild(row);
+        });
+        li.appendChild(pre);
+        li.onclick = (e) => {
+          if (window.getSelection && String(window.getSelection()).length > 0 && pre.contains(e.target)) return;
+          li.classList.toggle('is-open');
+        };
+      }
       return li;
     }
 
@@ -2372,7 +2474,7 @@
       $('statusChip').className = 'status-chip is-' + st;
       $('statusText').textContent = statusLabel;
       $('kpiStateVal').textContent = statusLabel;
-      $('kpiExecVal').textContent = prof.allow_exec ? t('execOnShort') : t('execOffShort');
+      $('kpiExecVal').textContent = prof.read_only ? t('roOnShort') : (prof.allow_exec ? t('execOnShort') : t('execOffShort'));
       $('kpiUptimeVal').textContent = st === 'connected' && next.connected_at
         ? ('Since ' + formatTime(next.connected_at))
         : (prof.has_token ? t('tokenPaired') : t('tokenMissing'));
@@ -2430,6 +2532,8 @@
         $('gwPortInput').value = prof.gateway_random_port ? '0' : String(prof.gateway_port || 8485);
         $('gwNgrokDomainInput').value = prof.gateway_ngrok_domain || '';
         $('gwCfUrlInput').value = prof.gateway_cf_public_url || '';
+        $('readOnlyToggle').checked = !!prof.read_only;
+        $('gwReadOnlyToggle').checked = !!prof.read_only;
         $('allowExecToggle').checked = !!prof.allow_exec;
         $('gwAllowExecToggle').checked = !!prof.allow_exec;
         $('saveTokenToggle').checked = prof.save_token !== false;
@@ -2463,6 +2567,7 @@
         name: devName,
         allow_dirs: draftDirs,
         allow_exec: $('allowExecToggle').checked,
+        read_only: $('readOnlyToggle').checked,
         save_token: $('saveTokenToggle').checked,
         auto_connect: $('autoConnectToggle').checked,
         token: $('tokenInput').value.trim(),
@@ -2576,6 +2681,8 @@
     $('gwCfUrlInput').oninput = () => markDirty(true);
     $('gwCfTokenInput').oninput = () => markDirty(true);
     $('tokenInput').oninput = () => markDirty(true);
+    $('readOnlyToggle').onchange = () => { $('gwReadOnlyToggle').checked = $('readOnlyToggle').checked; markDirty(true); updateExecDesc(); };
+    $('gwReadOnlyToggle').onchange = () => { $('readOnlyToggle').checked = $('gwReadOnlyToggle').checked; markDirty(true); updateExecDesc(); };
     $('allowExecToggle').onchange = () => { markDirty(true); updateExecDesc(); };
     $('gwAllowExecToggle').onchange = () => { $('allowExecToggle').checked = $('gwAllowExecToggle').checked; markDirty(true); updateExecDesc(); };
     $('saveTokenToggle').onchange = () => markDirty(true);

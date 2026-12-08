@@ -76,6 +76,13 @@ type ContextualHandler interface {
 	DefinitionFor(p Principal) ToolDef
 }
 
+// VisibilityHandler 允许工具按调用方身份决定是否出现在 tools/list 及是否允许调用
+// （例如默认对网页端 OAuth 会话自动隐藏子代理调度器 gemini_web，无需双端口即可杜绝递归派单）。
+type VisibilityHandler interface {
+	Handler
+	VisibleTo(p Principal) bool
+}
+
 // Auditor 接收工具调用审计事件。
 type Auditor interface {
 	ToolCall(p Principal, session, tool string, args json.RawMessage, isError bool, errMsg string, dur time.Duration)
@@ -135,6 +142,21 @@ func (s *Server) ToolNames() []string {
 	defer s.mu.RUnlock()
 	names := make([]string, 0, len(s.tools))
 	for n := range s.tools {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// ToolNamesFor 返回对指定身份可见的工具名列表（已排序）。
+func (s *Server) ToolNamesFor(p Principal) []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	names := make([]string, 0, len(s.tools))
+	for n, h := range s.tools {
+		if vh, ok := h.(VisibilityHandler); ok && !vh.VisibleTo(p) {
+			continue
+		}
 		names = append(names, n)
 	}
 	sort.Strings(names)
@@ -240,6 +262,9 @@ func (s *Server) handleListTools(ctx context.Context) ListToolsResult {
 	p := PrincipalFromContext(ctx)
 	defs := make([]ToolDef, 0, len(s.tools))
 	for _, h := range s.tools {
+		if vh, ok := h.(VisibilityHandler); ok && !vh.VisibleTo(p) {
+			continue
+		}
 		if ch, ok := h.(ContextualHandler); ok {
 			defs = append(defs, ch.DefinitionFor(p))
 		} else {
@@ -255,20 +280,27 @@ func (s *Server) handleCallTool(ctx context.Context, sessionID, protoVer string,
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, Errorf(CodeInvalidParams, "tools/call 参数无法解析: %v", err)
 	}
+	principal := PrincipalFromContext(ctx)
 	resolvedName, h, ok := s.resolveToolHandler(p.Name)
 	if !ok {
-		available := s.ToolNames()
+		available := s.ToolNamesFor(principal)
 		guidance := buildUnknownToolGuidance(p.Name, available)
-		principal := PrincipalFromContext(ctx)
 		s.auditor.ToolCall(principal, sessionID, p.Name, p.Arguments, true, truncate(guidance, 300), 0)
 		s.log.Warn("拦截未知或幻觉工具调用并返回自愈指引", "requested", p.Name, "user", principal.Subject)
 		return ToolError("%s", guidance), nil
 	}
 	p.Name = resolvedName
+	if vh, visOK := h.(VisibilityHandler); visOK && !vh.VisibleTo(principal) {
+		msg := fmt.Sprintf("当前网页端 OAuth 会话已自动隐藏子代理调度工具 %q 以防递归调用；请直接使用当前可用的基础工具（%s）完成任务。",
+			p.Name, strings.Join(s.ToolNamesFor(principal), ", "))
+		s.auditor.ToolCall(principal, sessionID, p.Name, p.Arguments, true, truncate(msg, 300), 0)
+		s.log.Warn("拦截当前会话不可见的工具调用", "tool", p.Name, "user", principal.Subject, "auth", principal.Method)
+		return ToolError("%s", msg), nil
+	}
 
 	cc := &CallContext{
 		Ctx:             ctx,
-		Principal:       PrincipalFromContext(ctx),
+		Principal:       principal,
 		SessionID:       sessionID,
 		ProtocolVersion: protoVer,
 	}

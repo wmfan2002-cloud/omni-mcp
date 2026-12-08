@@ -27,6 +27,7 @@ type ClientOptions struct {
 	Version   string
 	AllowDirs []string
 	AllowExec bool
+	ReadOnly  bool
 	NoPrompt  bool
 	OnEvent   func(Event)
 	Log       *slog.Logger
@@ -38,6 +39,7 @@ type Event struct {
 	Kind       string    `json:"kind"` // connecting | connected | disconnected | operation
 	Method     string    `json:"method,omitempty"`
 	Summary    string    `json:"summary,omitempty"`
+	Diff       string    `json:"diff,omitempty"`
 	DurationMs int64     `json:"duration_ms,omitempty"`
 	Error      string    `json:"error,omitempty"`
 	RetryInSec int       `json:"retry_in_sec,omitempty"`
@@ -220,7 +222,7 @@ func (c *Client) runSession(ctx context.Context) error {
 	}()
 	conn.SetReadLimit(maxAgentMessageBytes)
 	root := c.roots[0].Name()
-	if err := c.write(sessionCtx, conn, message{Type: "hello", Name: c.opts.Name, Version: c.opts.Version, OS: runtime.GOOS, Shell: agentShellName(runtime.GOOS), Workdir: root, AllowExec: c.opts.AllowExec}); err != nil {
+	if err := c.write(sessionCtx, conn, message{Type: "hello", Name: c.opts.Name, Version: c.opts.Version, OS: runtime.GOOS, Shell: agentShellName(runtime.GOOS), Workdir: root, AllowExec: c.opts.AllowExec && !c.opts.ReadOnly, ReadOnly: c.opts.ReadOnly}); err != nil {
 		return err
 	}
 	_, payload, err := conn.Read(sessionCtx)
@@ -237,7 +239,7 @@ func (c *Client) runSession(ctx context.Context) error {
 		}
 		return fmt.Errorf("Hub rejected Agent registration")
 	}
-	c.log.Info("已连接 Omni MCP Hub", "name", c.opts.Name, "allowed_dirs", len(c.roots), "exec_enabled", c.opts.AllowExec)
+	c.log.Info("已连接 Omni MCP Hub", "name", c.opts.Name, "allowed_dirs", len(c.roots), "exec_enabled", c.opts.AllowExec && !c.opts.ReadOnly, "read_only", c.opts.ReadOnly)
 	c.emit(Event{Kind: "connected", Summary: root})
 	var writes sync.Mutex
 	semaphore := make(chan struct{}, 4)

@@ -49,16 +49,25 @@ type agentProcess struct {
 	reap   *time.Timer
 }
 
+type opArtifact struct {
+	summary string
+	diff    string
+}
+
 func (c *Client) handle(ctx context.Context, request message) message {
 	start := time.Now()
 	response := message{Type: "response", ID: request.ID}
-	result, err := c.dispatch(ctx, request.Method, request.Params)
+	result, art, err := c.dispatch(ctx, request.Method, request.Params)
+	summary := art.summary
+	if summary == "" {
+		summary = summarizeOperation(request.Method, request.Params)
+	}
 	if err != nil {
 		response.Error = err.Error()
 		c.emit(Event{
 			Kind:       "operation",
 			Method:     request.Method,
-			Summary:    summarizeOperation(request.Method, request.Params),
+			Summary:    summary,
 			DurationMs: time.Since(start).Milliseconds(),
 			Error:      err.Error(),
 		})
@@ -73,7 +82,8 @@ func (c *Client) handle(ctx context.Context, request message) message {
 	c.emit(Event{
 		Kind:       "operation",
 		Method:     request.Method,
-		Summary:    summarizeOperation(request.Method, request.Params),
+		Summary:    summary,
+		Diff:       art.diff,
 		DurationMs: time.Since(start).Milliseconds(),
 		Error:      response.Error,
 	})
@@ -122,90 +132,105 @@ func summarizeOperation(method string, raw json.RawMessage) string {
 	return string(runes)
 }
 
-func (c *Client) dispatch(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+func (c *Client) readOnlyError() error {
+	return fmt.Errorf("Agent %q is in read-only safety mode (--read-only); file modifications and shell commands are disabled — use read, glob, search, or git_inspect for read-only analysis, or ask the user to disable Read-Only Mode in omni-mcp Console", c.opts.Name)
+}
+
+func (c *Client) dispatch(ctx context.Context, method string, raw json.RawMessage) (any, opArtifact, error) {
 	switch method {
 	case "shell.run":
 		var request fleet.AgentRunRequest
 		if err := json.Unmarshal(raw, &request); err != nil {
-			return nil, err
+			return nil, opArtifact{}, err
 		}
-		return c.runCommand(ctx, request)
+		res, err := c.runCommand(ctx, request)
+		return res, opArtifact{}, err
 	case "shell.start":
 		var request fleet.AgentRunRequest
 		if err := json.Unmarshal(raw, &request); err != nil {
-			return nil, err
+			return nil, opArtifact{}, err
 		}
-		return c.startCommand(ctx, request)
+		res, err := c.startCommand(ctx, request)
+		return res, opArtifact{}, err
 	case "shell.poll":
 		var request fleet.AgentPollRequest
 		if err := json.Unmarshal(raw, &request); err != nil {
-			return nil, err
+			return nil, opArtifact{}, err
 		}
-		return c.pollProcess(request.ID)
+		res, err := c.pollProcess(request.ID)
+		return res, opArtifact{}, err
 	case "shell.signal":
 		var request fleet.AgentSignalRequest
 		if err := json.Unmarshal(raw, &request); err != nil {
-			return nil, err
+			return nil, opArtifact{}, err
 		}
-		return nil, c.signalProcess(request)
+		return nil, opArtifact{}, c.signalProcess(request)
 	case "fs.stat":
 		var request fleet.AgentFilePath
 		if err := json.Unmarshal(raw, &request); err != nil {
-			return nil, err
+			return nil, opArtifact{}, err
 		}
-		return c.stat(request.Path)
+		res, err := c.stat(request.Path)
+		return res, opArtifact{}, err
 	case "fs.read", "fs.read_head":
 		var request fleet.AgentFileRead
 		if err := json.Unmarshal(raw, &request); err != nil {
-			return nil, err
+			return nil, opArtifact{}, err
 		}
-		return c.readFile(request.Path, request.MaxBytes, method == "fs.read_head")
+		res, err := c.readFile(request.Path, request.MaxBytes, method == "fs.read_head")
+		return res, opArtifact{}, err
 	case "fs.write":
 		var request fleet.AgentFileWrite
 		if err := json.Unmarshal(raw, &request); err != nil {
-			return nil, err
+			return nil, opArtifact{}, err
 		}
-		return nil, c.writeFile(request)
+		art, err := c.writeFileWithArtifact(request)
+		return nil, art, err
 	case "fs.remove":
 		var request fleet.AgentFilePath
 		if err := json.Unmarshal(raw, &request); err != nil {
-			return nil, err
+			return nil, opArtifact{}, err
 		}
-		return nil, c.remove(request.Path)
+		return nil, opArtifact{}, c.remove(request.Path)
 	case "fs.mkdir":
 		var request fleet.AgentFilePath
 		if err := json.Unmarshal(raw, &request); err != nil {
-			return nil, err
+			return nil, opArtifact{}, err
 		}
-		return nil, c.mkdir(request.Path)
+		return nil, opArtifact{}, c.mkdir(request.Path)
 	case "fs.read_dir":
 		var request fleet.AgentDirList
 		if err := json.Unmarshal(raw, &request); err != nil {
-			return nil, err
+			return nil, opArtifact{}, err
 		}
-		return c.readDir(request.Path)
+		res, err := c.readDir(request.Path)
+		return res, opArtifact{}, err
 	case "fs.search":
 		var request fleet.AgentSearchRequest
 		if err := json.Unmarshal(raw, &request); err != nil {
-			return nil, err
+			return nil, opArtifact{}, err
 		}
-		return c.search(ctx, request)
+		res, err := c.search(ctx, request)
+		return res, opArtifact{}, err
 	case "fs.glob":
 		var request fleet.AgentGlobRequest
 		if err := json.Unmarshal(raw, &request); err != nil {
-			return nil, err
+			return nil, opArtifact{}, err
 		}
-		return c.glob(ctx, request)
+		res, err := c.glob(ctx, request)
+		return res, opArtifact{}, err
 	case "git.inspect":
 		var request fleet.AgentGitRequest
 		if err := json.Unmarshal(raw, &request); err != nil {
-			return nil, err
+			return nil, opArtifact{}, err
 		}
-		return c.gitInspect(ctx, request)
+		res, err := c.gitInspect(ctx, request)
+		return res, opArtifact{}, err
 	case "system.info":
-		return c.systemInfo(ctx)
+		res, err := c.systemInfo(ctx)
+		return res, opArtifact{}, err
 	default:
-		return nil, fmt.Errorf("unknown Agent operation %q", method)
+		return nil, opArtifact{}, fmt.Errorf("unknown Agent operation %q", method)
 	}
 }
 
@@ -295,22 +320,49 @@ func (c *Client) readFile(raw string, maxBytes int, headOnly bool) (fleet.AgentF
 }
 
 func (c *Client) writeFile(request fleet.AgentFileWrite) error {
+	_, err := c.writeFileWithArtifact(request)
+	return err
+}
+
+func (c *Client) writeFileWithArtifact(request fleet.AgentFileWrite) (opArtifact, error) {
+	if c.opts.ReadOnly {
+		return opArtifact{}, c.readOnlyError()
+	}
 	if len(request.Data) > (8<<20)*4/3+8 {
-		return fmt.Errorf("file exceeds 8 MiB")
+		return opArtifact{}, fmt.Errorf("file exceeds 8 MiB")
 	}
 	data, err := base64.StdEncoding.DecodeString(request.Data)
 	if err != nil {
-		return fmt.Errorf("invalid base64 file data: %w", err)
+		return opArtifact{}, fmt.Errorf("invalid base64 file data: %w", err)
 	}
 	if len(data) > 8<<20 {
-		return fmt.Errorf("file exceeds 8 MiB")
+		return opArtifact{}, fmt.Errorf("file exceeds 8 MiB")
 	}
 	root, relative, _, err := c.resolve(request.Path)
 	if err != nil {
-		return err
+		return opArtifact{}, err
 	}
+
+	const maxDiffSourceBytes = 256 << 10
+	var oldBytes []byte
+	hadOld := false
+	canDiff := len(data) <= maxDiffSourceBytes && isTextPayload(data)
+	if canDiff {
+		if st, serr := root.Stat(relative); serr == nil && !st.IsDir() && st.Size() <= maxDiffSourceBytes {
+			if f, oerr := root.Open(relative); oerr == nil {
+				oldBytes, _ = io.ReadAll(io.LimitReader(f, maxDiffSourceBytes+1))
+				_ = f.Close()
+				if len(oldBytes) <= maxDiffSourceBytes && isTextPayload(oldBytes) {
+					hadOld = true
+				} else {
+					canDiff = false
+				}
+			}
+		}
+	}
+
 	if err := root.MkdirAll(filepath.Dir(relative), 0o755); err != nil {
-		return err
+		return opArtifact{}, err
 	}
 	mode := os.FileMode(request.Mode & 0o777)
 	if mode == 0 {
@@ -319,7 +371,7 @@ func (c *Client) writeFile(request fleet.AgentFileWrite) error {
 	temporary := filepath.Join(filepath.Dir(relative), ".omni-"+randomID()+".tmp")
 	file, err := root.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
-		return err
+		return opArtifact{}, err
 	}
 	_, writeErr := file.Write(data)
 	if writeErr == nil {
@@ -328,20 +380,184 @@ func (c *Client) writeFile(request fleet.AgentFileWrite) error {
 	closeErr := file.Close()
 	if writeErr != nil {
 		_ = root.Remove(temporary)
-		return writeErr
+		return opArtifact{}, writeErr
 	}
 	if closeErr != nil {
 		_ = root.Remove(temporary)
-		return closeErr
+		return opArtifact{}, closeErr
 	}
 	if err := root.Rename(temporary, relative); err != nil {
 		_ = root.Remove(temporary)
-		return err
+		return opArtifact{}, err
 	}
-	return nil
+	var art opArtifact
+	if canDiff {
+		oldStr := ""
+		if hadOld {
+			oldStr = string(oldBytes)
+		}
+		diffText, added, removed := computeCompactUnifiedDiff(request.Path, oldStr, string(data), hadOld, 16<<10)
+		if diffText != "" {
+			art.diff = diffText
+			art.summary = fmt.Sprintf("%s (+%d/-%d)", request.Path, added, removed)
+		}
+	}
+	return art, nil
+}
+
+func isTextPayload(b []byte) bool {
+	if len(b) == 0 {
+		return true
+	}
+	if bytes.IndexByte(b, 0) >= 0 {
+		return false
+	}
+	return utf8.Valid(b)
+}
+
+// computeCompactUnifiedDiff 生成零外部依赖的紧凑 Unified Diff，供桌面端审计流直观审查每一次文件修改。
+func computeCompactUnifiedDiff(displayPath, oldText, newText string, existed bool, maxBytes int) (string, int, int) {
+	if existed && oldText == newText {
+		return "", 0, 0
+	}
+	splitLines := func(s string) []string {
+		s = strings.ReplaceAll(s, "\r\n", "\n")
+		s = strings.TrimSuffix(s, "\n")
+		if s == "" {
+			return nil
+		}
+		return strings.Split(s, "\n")
+	}
+	oldLines := splitLines(oldText)
+	newLines := splitLines(newText)
+	if !existed {
+		oldLines = nil
+	}
+
+	prefix := 0
+	for prefix < len(oldLines) && prefix < len(newLines) && oldLines[prefix] == newLines[prefix] {
+		prefix++
+	}
+	oldEnd := len(oldLines)
+	newEnd := len(newLines)
+	for oldEnd > prefix && newEnd > prefix && oldLines[oldEnd-1] == newLines[newEnd-1] {
+		oldEnd--
+		newEnd--
+	}
+
+	midOld := oldLines[prefix:oldEnd]
+	midNew := newLines[prefix:newEnd]
+
+	type diffLine struct {
+		op   byte // ' ', '-', '+'
+		text string
+	}
+	var ops []diffLine
+	added, removed := 0, 0
+
+	const ctxKeep = 3
+	ctxStart := max(0, prefix-ctxKeep)
+	for i := ctxStart; i < prefix; i++ {
+		ops = append(ops, diffLine{' ', oldLines[i]})
+	}
+
+	if len(midOld)*len(midNew) <= 160_000 && len(midOld) <= 600 && len(midNew) <= 600 {
+		m, n := len(midOld), len(midNew)
+		dp := make([][]int, m+1)
+		for i := range dp {
+			dp[i] = make([]int, n+1)
+		}
+		for i := m - 1; i >= 0; i-- {
+			for j := n - 1; j >= 0; j-- {
+				if midOld[i] == midNew[j] {
+					dp[i][j] = dp[i+1][j+1] + 1
+				} else if dp[i+1][j] >= dp[i][j+1] {
+					dp[i][j] = dp[i+1][j]
+				} else {
+					dp[i][j] = dp[i][j+1]
+				}
+			}
+		}
+		i, j := 0, 0
+		for i < m || j < n {
+			if i < m && j < n && midOld[i] == midNew[j] {
+				ops = append(ops, diffLine{' ', midOld[i]})
+				i++
+				j++
+			} else if j < n && (i == m || dp[i][j+1] >= dp[i+1][j]) {
+				ops = append(ops, diffLine{'+', midNew[j]})
+				added++
+				j++
+			} else {
+				ops = append(ops, diffLine{'-', midOld[i]})
+				removed++
+				i++
+			}
+		}
+	} else {
+		for _, l := range midOld {
+			ops = append(ops, diffLine{'-', l})
+			removed++
+		}
+		for _, l := range midNew {
+			ops = append(ops, diffLine{'+', l})
+			added++
+		}
+	}
+
+	ctxEnd := min(len(oldLines), oldEnd+ctxKeep)
+	for i := oldEnd; i < ctxEnd; i++ {
+		ops = append(ops, diffLine{' ', oldLines[i]})
+	}
+
+	var sb strings.Builder
+	cleanName := filepath.ToSlash(strings.TrimSpace(displayPath))
+	if !existed {
+		fmt.Fprintf(&sb, "--- /dev/null\n+++ b/%s\n", cleanName)
+	} else {
+		fmt.Fprintf(&sb, "--- a/%s\n+++ b/%s\n", cleanName, cleanName)
+	}
+	oldStartLine := ctxStart + 1
+	if len(oldLines) == 0 {
+		oldStartLine = 0
+	}
+	newStartLine := ctxStart + 1
+	if len(newLines) == 0 {
+		newStartLine = 0
+	}
+	oldSpan := (ctxEnd - ctxStart)
+	newSpan := (prefix - ctxStart) + len(midNew) + (ctxEnd - oldEnd)
+	fmt.Fprintf(&sb, "@@ -%d,%d +%d,%d @@\n", oldStartLine, oldSpan, newStartLine, newSpan)
+
+	unchangedRun := 0
+	for idx, item := range ops {
+		if item.op == ' ' {
+			unchangedRun++
+			// 折叠过长的中间未改动段，保持 Diff 紧凑易读。
+			if unchangedRun > 6 && idx+3 < len(ops) {
+				if unchangedRun == 7 {
+					sb.WriteString(" ⋮\n")
+				}
+				continue
+			}
+		} else {
+			unchangedRun = 0
+		}
+		sb.WriteByte(item.op)
+		sb.WriteString(item.text)
+		sb.WriteByte('\n')
+		if maxBytes > 0 && sb.Len() >= maxBytes {
+			sb.WriteString("… (Diff 已截断)\n")
+			break
+		}
+	}
+	return strings.TrimRight(sb.String(), "\n"), added, removed
 }
 
 func (c *Client) remove(raw string) error {
+	if c.opts.ReadOnly {
+		return c.readOnlyError()
+	}
 	root, relative, _, err := c.resolve(raw)
 	if err != nil {
 		return err
@@ -353,6 +569,9 @@ func (c *Client) remove(raw string) error {
 }
 
 func (c *Client) mkdir(raw string) error {
+	if c.opts.ReadOnly {
+		return c.readOnlyError()
+	}
 	root, relative, _, err := c.resolve(raw)
 	if err != nil {
 		return err
@@ -401,6 +620,9 @@ func (c *Client) readDir(raw string) ([]fleet.AgentDirEntry, error) {
 }
 
 func (c *Client) runCommand(ctx context.Context, request fleet.AgentRunRequest) (fleet.AgentRunResult, error) {
+	if c.opts.ReadOnly {
+		return fleet.AgentRunResult{}, c.readOnlyError()
+	}
 	if !c.opts.AllowExec {
 		return fleet.AgentRunResult{}, fmt.Errorf("shell command execution is disabled on Agent %q (allowed workspace roots: %s); do not retry shell — use read, glob, search, or apply_patch directly inside the allowed roots, or ask the user to enable --allow-exec in omni-mcp Console", c.opts.Name, c.allowedRootsSummary())
 	}
@@ -455,6 +677,9 @@ func (c *Client) runCommand(ctx context.Context, request fleet.AgentRunRequest) 
 }
 
 func (c *Client) startCommand(ctx context.Context, request fleet.AgentRunRequest) (fleet.AgentStartResult, error) {
+	if c.opts.ReadOnly {
+		return fleet.AgentStartResult{}, c.readOnlyError()
+	}
 	if !c.opts.AllowExec {
 		return fleet.AgentStartResult{}, fmt.Errorf("shell command execution is disabled on Agent %q (allowed workspace roots: %s); do not retry shell — use read, glob, search, or apply_patch directly inside the allowed roots, or ask the user to enable --allow-exec in omni-mcp Console", c.opts.Name, c.allowedRootsSummary())
 	}
@@ -871,6 +1096,7 @@ type systemInfo struct {
 	Version   string   `json:"version"`
 	Workdir   string   `json:"workdir"`
 	AllowExec bool     `json:"allow_exec"`
+	ReadOnly  bool     `json:"read_only,omitempty"`
 	GuideDocs []string `json:"guide_docs,omitempty"`
 }
 
@@ -885,7 +1111,8 @@ func (c *Client) systemInfo(ctx context.Context) (systemInfo, error) {
 	}
 	return systemInfo{
 		Name: c.opts.Name, OS: runtime.GOOS, Shell: agentShellName(runtime.GOOS),
-		Version: c.opts.Version, Workdir: c.roots[0].Name(), AllowExec: c.opts.AllowExec,
+		Version: c.opts.Version, Workdir: c.roots[0].Name(), AllowExec: c.opts.AllowExec && !c.opts.ReadOnly,
+		ReadOnly:  c.opts.ReadOnly,
 		GuideDocs: docs,
 	}, nil
 }

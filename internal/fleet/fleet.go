@@ -31,6 +31,7 @@ type Host struct {
 	Windows   bool
 	OS        string
 	AllowExec bool
+	ReadOnly  bool
 }
 
 // Spec 描述一次执行请求。Target 为空表示本机。

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"omni-mcp/internal/audit"
 	"omni-mcp/internal/mcp"
 )
 
@@ -198,6 +199,18 @@ func (t *checkpointTool) save(cc *mcp.CallContext, dir string, a checkpointArgs)
 		}
 		wsSaved = abs
 	}
+	recordedFiles := append([]string(nil), rec.Files...)
+	if wsSaved != "" && !slices.Contains(recordedFiles, wsSaved) {
+		recordedFiles = append(recordedFiles, wsSaved)
+	}
+	t.d.Audit.RecordChange(audit.ActionChange{
+		Tool:          "checkpoint",
+		Target:        strings.TrimSpace(a.Target),
+		Action:        "save",
+		CheckpointKey: key,
+		Files:         recordedFiles,
+		Summary:       fmt.Sprintf("保存检查点 %s", key),
+	})
 
 	msg := fmt.Sprintf("✓ 已保存检查点 %q（%d 字节，更新时间 %s）。\n新开对话或切换账号后，直接调用 checkpoint(action=\"load\", key=%q) 即可无损承接进度。",
 		key, len(md), rec.UpdatedAt, key)

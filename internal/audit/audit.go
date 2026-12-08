@@ -10,12 +10,33 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"omni-mcp/internal/config"
 	"omni-mcp/internal/mcp"
 )
+
+const maxRecentChanges = 512
+
+// ActionChange 记录一次真实落盘的文件改动、终端命令执行或检查点保存（驻留内存环形缓冲，供子代理任务自动汇总真实变更）。
+type ActionChange struct {
+	Time          time.Time `json:"time"`
+	Tool          string    `json:"tool"`
+	Target        string    `json:"target,omitempty"`
+	Action        string    `json:"action,omitempty"`
+	Files         []string  `json:"files,omitempty"`
+	Workdir       string    `json:"workdir,omitempty"`
+	Command       string    `json:"command,omitempty"`
+	CheckpointKey string    `json:"checkpoint_key,omitempty"`
+	LinesAdded    int       `json:"lines_added,omitempty"`
+	LinesRemoved  int       `json:"lines_removed,omitempty"`
+	ExitCode      *int      `json:"exit_code,omitempty"`
+	Summary       string    `json:"summary"`
+	Diff          string    `json:"diff,omitempty"`
+}
 
 // Record 是一条审计记录。
 type Record struct {
@@ -44,8 +65,9 @@ type Logger struct {
 	cfg config.Audit
 	log *slog.Logger
 
-	mu sync.Mutex
-	w  io.WriteCloser
+	mu      sync.Mutex
+	w       io.WriteCloser
+	changes []ActionChange
 }
 
 // New 打开审计日志文件。Enabled 为 false 时返回一个只走 slog 的实例。
@@ -143,6 +165,110 @@ func targetFromArgs(args json.RawMessage) string {
 // Auth 记录鉴权相关事件（登录成功/失败、发令牌、动态注册）。
 func (l *Logger) Auth(event, user, clientID, msg string) {
 	l.Write(Record{Event: event, User: user, ClientID: clientID, Message: msg})
+}
+
+// RecordChange 将一次文件补丁、命令执行或检查点写入内存环形缓冲区（即使磁盘审计未开启也可工作，对 nil Logger 安全）。
+func (l *Logger) RecordChange(c ActionChange) {
+	if l == nil {
+		return
+	}
+	if c.Time.IsZero() {
+		c.Time = time.Now().UTC()
+	} else {
+		c.Time = c.Time.UTC()
+	}
+	if len(c.Diff) > 16384 {
+		c.Diff = clipUTF8(c.Diff, 16384)
+	}
+	l.mu.Lock()
+	if len(l.changes) >= maxRecentChanges {
+		copy(l.changes, l.changes[1:])
+		l.changes[len(l.changes)-1] = c
+	} else {
+		l.changes = append(l.changes, c)
+	}
+	l.mu.Unlock()
+}
+
+// RecentChanges 查询 [since, until] 时间窗口内的真实变更记录；若指定了 workspaceHint 或 checkpointKey，则按工作目录/检查点归属过滤。
+func (l *Logger) RecentChanges(since, until time.Time, workspaceHint, checkpointKey string) []ActionChange {
+	if l == nil {
+		return nil
+	}
+	if !since.IsZero() {
+		// 留出 250ms 时钟抖动余量，避免同毫秒并发落盘漏记。
+		since = since.UTC().Add(-250 * time.Millisecond)
+	}
+	if !until.IsZero() {
+		until = until.UTC().Add(500 * time.Millisecond)
+	}
+	wsNorm := normalizePathHint(workspaceHint)
+	cpNorm := strings.TrimSpace(checkpointKey)
+
+	l.mu.Lock()
+	snapshot := append([]ActionChange(nil), l.changes...)
+	l.mu.Unlock()
+
+	out := make([]ActionChange, 0, 8)
+	for _, item := range snapshot {
+		if !since.IsZero() && item.Time.Before(since) {
+			continue
+		}
+		if !until.IsZero() && item.Time.After(until) {
+			continue
+		}
+		if !matchesWorkspaceOrCheckpoint(item, wsNorm, cpNorm) {
+			continue
+		}
+		cp := item
+		if len(item.Files) > 0 {
+			cp.Files = append([]string(nil), item.Files...)
+		}
+		if item.ExitCode != nil {
+			v := *item.ExitCode
+			cp.ExitCode = &v
+		}
+		out = append(out, cp)
+	}
+	return out
+}
+
+func normalizePathHint(p string) string {
+	p = strings.TrimSpace(strings.ReplaceAll(p, "\\", "/"))
+	p = strings.TrimRight(p, "/")
+	return strings.ToLower(p)
+}
+
+func matchesWorkspaceOrCheckpoint(item ActionChange, wsNorm, cpNorm string) bool {
+	if item.Tool == "checkpoint" && cpNorm != "" {
+		return strings.EqualFold(item.CheckpointKey, cpNorm)
+	}
+	if wsNorm == "" {
+		return true
+	}
+	if wd := normalizePathHint(item.Workdir); wd != "" && (strings.Contains(wd, wsNorm) || strings.Contains(wsNorm, wd)) {
+		return true
+	}
+	for _, f := range item.Files {
+		fn := normalizePathHint(f)
+		if fn != "" && strings.Contains(fn, wsNorm) {
+			return true
+		}
+	}
+	if cmd := normalizePathHint(item.Command); cmd != "" && strings.Contains(cmd, wsNorm) {
+		return true
+	}
+	return false
+}
+
+func clipUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+		maxBytes--
+	}
+	return s[:maxBytes] + "…"
 }
 
 func truncate(s string, n int) string {

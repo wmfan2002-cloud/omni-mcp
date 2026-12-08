@@ -31,12 +31,101 @@ const (
 	TunnelNgrok           = "ngrok"
 )
 
-var tryCloudflareURLRE = regexp.MustCompile(`https://[a-zA-Z0-9-]+\.trycloudflare\.com`)
+var (
+	tryCloudflareURLRE = regexp.MustCompile(`https://[a-zA-Z0-9-]+\.trycloudflare\.com`)
+	ansiEscapeRE       = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+)
 
 var (
 	errTunnelStartupTimeout = errors.New("等待 Cloudflare Named Tunnel 注册连接超时")
 	errTunnelExitedEarly    = errors.New("Cloudflare Named Tunnel 在注册连接前退出")
 )
+
+// monitorCloudflareQuickTunnelLog 解析 cloudflared Quick Tunnel 输出流：
+// 1) 剥离 ANSI 控制符并过滤内部 api.trycloudflare.com 端点；
+// 2) 捕获真实 https://<subdomain>.trycloudflare.com 临时公网地址；
+// 3) 跟踪边缘连接注册完成信号（Registered tunnel connection），避免过早返回触发 Cloudflare 1033 错误；
+// 4) 立即识别 Cloudflare 429 / 1015 免费隧道限流错误并快速反馈。
+func monitorCloudflareQuickTunnelLog(r io.Reader) (urlCh <-chan string, edgeReadyCh <-chan struct{}, rateLimitCh <-chan string, getTail func() string) {
+	uCh := make(chan string, 1)
+	readyCh := make(chan struct{})
+	rlCh := make(chan string, 1)
+
+	var tailMu sync.Mutex
+	tailLines := make([]string, 0, 8)
+	pushTail := func(line string) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			return
+		}
+		tailMu.Lock()
+		if len(tailLines) >= 8 {
+			tailLines = append(tailLines[1:], line)
+		} else {
+			tailLines = append(tailLines, line)
+		}
+		tailMu.Unlock()
+	}
+	tailFn := func() string {
+		tailMu.Lock()
+		defer tailMu.Unlock()
+		return strings.Join(tailLines, " | ")
+	}
+
+	go func() {
+		if closer, ok := r.(io.Closer); ok {
+			defer closer.Close()
+		}
+		scanner := bufio.NewScanner(r)
+		scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
+		foundURL := false
+		foundEdge := false
+		foundRL := false
+		for scanner.Scan() {
+			clean := strings.TrimSpace(ansiEscapeRE.ReplaceAllString(scanner.Text(), ""))
+			if clean == "" {
+				continue
+			}
+			pushTail(clean)
+			lower := strings.ToLower(clean)
+
+			if !foundRL && (strings.Contains(lower, "429 too many requests") ||
+				strings.Contains(lower, "error code: 1015") ||
+				strings.Contains(lower, "failed to unmarshal quick tunnel") ||
+				strings.Contains(lower, "failed to request quick tunnel")) {
+				foundRL = true
+				select {
+				case rlCh <- "Cloudflare 免费临时隧道触发边缘限流 (429 / 1015)，请稍候 1~2 分钟重试，或切换到「ngrok 固定域名」/「Cloudflare Named Tunnel」":
+				default:
+				}
+			}
+
+			if !foundURL {
+				matches := tryCloudflareURLRE.FindAllString(clean, -1)
+				for _, m := range matches {
+					trimmed := strings.TrimRight(m, "/")
+					if strings.EqualFold(trimmed, "https://api.trycloudflare.com") {
+						continue
+					}
+					foundURL = true
+					select {
+					case uCh <- trimmed:
+					default:
+					}
+					break
+				}
+			}
+
+			if !foundEdge && (strings.Contains(lower, "registered tunnel connection") ||
+				(strings.Contains(lower, "connection ") && strings.Contains(lower, " registered"))) {
+				foundEdge = true
+				close(readyCh)
+			}
+		}
+	}()
+
+	return uCh, readyCh, rlCh, tailFn
+}
 
 func waitForTunnelReady(ctx context.Context, ready, done <-chan struct{}, timeout time.Duration) error {
 	timer := time.NewTimer(timeout)
@@ -283,47 +372,7 @@ func startCloudflareQuickTunnel(parentCtx context.Context, localURL string, onSt
 		done:   make(chan struct{}),
 	}
 
-	urlCh := make(chan string, 1)
-	var tailMu sync.Mutex
-	tailLines := make([]string, 0, 8)
-	pushTail := func(line string) {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			return
-		}
-		tailMu.Lock()
-		if len(tailLines) >= 8 {
-			tailLines = append(tailLines[1:], line)
-		} else {
-			tailLines = append(tailLines, line)
-		}
-		tailMu.Unlock()
-	}
-	getTail := func() string {
-		tailMu.Lock()
-		defer tailMu.Unlock()
-		return strings.Join(tailLines, " | ")
-	}
-
-	go func() {
-		defer pr.Close()
-		scanner := bufio.NewScanner(pr)
-		scanner.Buffer(make([]byte, 0, 64*1024), 512*1024)
-		found := false
-		for scanner.Scan() {
-			line := scanner.Text()
-			pushTail(line)
-			if !found {
-				if match := tryCloudflareURLRE.FindString(line); match != "" {
-					found = true
-					select {
-					case urlCh <- strings.TrimRight(match, "/"):
-					default:
-					}
-				}
-			}
-		}
-	}()
+	urlCh, edgeReadyCh, rateLimitCh, getTail := monitorCloudflareQuickTunnelLog(pr)
 
 	go func() {
 		waitErr := cmd.Wait()
@@ -346,7 +395,31 @@ func startCloudflareQuickTunnel(parentCtx context.Context, localURL string, onSt
 	select {
 	case u := <-urlCh:
 		tun.publicURL = u
+		if onStatus != nil {
+			onStatus("starting", "已获取公网域名，正在等待 Cloudflare 边缘节点就绪…")
+		}
+		edgeTimer := time.NewTimer(6 * time.Second)
+		defer edgeTimer.Stop()
+		select {
+		case <-edgeReadyCh:
+		case rlMsg := <-rateLimitCh:
+			_ = tun.Close()
+			return nil, errors.New(rlMsg)
+		case <-tun.done:
+			if err := tun.Err(); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("cloudflared 在注册边缘节点连接前已退出")
+		case <-edgeTimer.C:
+			// URL 已分配且进程存活，边缘注册日志可能被静默，继续放行使用。
+		case <-parentCtx.Done():
+			_ = tun.Close()
+			return nil, parentCtx.Err()
+		}
 		return tun, nil
+	case rlMsg := <-rateLimitCh:
+		_ = tun.Close()
+		return nil, errors.New(rlMsg)
 	case <-tun.done:
 		if err := tun.Err(); err != nil {
 			return nil, err

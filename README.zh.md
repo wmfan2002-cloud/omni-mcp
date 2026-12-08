@@ -113,7 +113,7 @@ tool_timeout_sec = 1800
 2. 在跳转出的 OAuth 登录页输入管理员账号密码完成一次授权。
 3. **Gemini Web 接入注意**：部分版本的 Gemini Web 在校验自定义 MCP URL 时会先发一次不带令牌的 `initialize` 探测请求；若校验报 401，请在 Hub `config.yaml` 中将 `auth.allow_unauthenticated_initialize` 设为 `true`（仅放行匿名读取 `serverInfo`，工具列表与调用依然强制鉴权）。
 
-## 配套浏览器插件与多标签页 Gemini 4 并行开发（`gemini_web`）
+## 配套浏览器插件与多标签页 Gemini 4 并行开发（`gemini_web` · v2.3.7）
 
 **无需人工把任务复制到网页版 Gemini**：只要浏览器加载并配对了 `Omni-MCP Gemini Parallel Helper` 扩展，任何接入同一 `omni-mcp` 的本地主控 Agent（Claude Code / Codex / Cursor）即可直接调用 `gemini_web` 工具全自动并发派单。
 
@@ -173,6 +173,10 @@ tool_timeout_sec = 1800
   - 也支持在 `model` 中直接写紧凑复合表达式，如 `"Task/Carbon:High"`、`"Chat/Hydrogen"`。
 - `thinking_level`：`"low"` | `"medium"` | `"high"`（对提供 `Thinking level` 子菜单的高阶模型如 `4 Carbon` 自动展开子菜单点选；对无此子菜单的轻量模型如 `4 Hydrogen` 自动安全跳过）。
 - 也可在浏览器扩展弹窗中预设全局默认的派单模式、模型与思考档位，Agent 未显式传参时自动按预设执行。
+- **无感多轮续接与自动智能护栏（零额外配置）**：
+  - **同端口防递归隔离**：无需拆分双端口，同一个 `/mcp` 端点对本地 CLI/IDE（Static Bearer）暴露 `gemini_web`，对网页端 OAuth 会话自动隐藏 `gemini_web`，从协议层杜绝被调度的 Gemini Worker 递归派单。
+  - **多轮会话续接（`continue_task_id`）**：传入 `continue_task_id` 即可在原任务同一对话中继续追问，系统自动精简前置提示词头以节省上下文；即便原标签页已被关闭，插件也会在后台按原会话 URL 自动恢复续写。
+  - **实时思考进度与真实变更对账**：运行中自动回传 Gemini 4 `<spark-thinking-steps>` 实时推理进度（`progress_text`），完工回收时由 Hub 审计层自动附上子任务期间真实修改的文件列表（`changed_files`）与工具动作流水（`tool_changes`）。
 
 ## Agent 电脑接入（桌面端与命令行）
 
@@ -182,7 +186,7 @@ tool_timeout_sec = 1800
 - **macOS 桌面版**：下载 `OmniMCP-Desktop-macos-arm64.zip`（Apple Silicon）或 `OmniMCP-Desktop-macos-amd64.zip`（Intel），解压后将 `Omni MCP.app` 拖入「应用程序」双击启动。
   > 开源构建未附带 Apple 商业公证，macOS 首次启动若提示无法验证开发者，在终端执行一次 `xattr -cr "/Applications/Omni MCP.app"` 即可正常打开。
 
-桌面控制台支持左侧栏一键切换 **「本机独立网关」** 与 **「连接远程 Hub」** 双模式，凭据使用 **Windows DPAPI** / **macOS Keychain** 系统级加密存储，内置实时 SSE 本地审计流与一键急停。
+桌面控制台支持左侧栏一键切换 **「本机独立网关」** 与 **「连接远程 Hub」** 双模式（Cloudflare 快速隧道内置边缘连接注册就绪等待与限流快检，避免 1033 竞态），凭据使用 **Windows DPAPI** / **macOS Keychain** 系统级加密存储，提供**一键只读安全模式（`--read-only`）**、**可展开 Unified Diff 代码变更审计流**与一键急停。
 
 ### 方式二：命令行启动（Windows / Linux / macOS）
 

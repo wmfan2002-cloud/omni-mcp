@@ -121,6 +121,7 @@ func cmdAgent(args []string) error {
 	var allowDirs stringFlags
 	flags.Var(&allowDirs, "allow-dir", "project folder to share; repeat for multiple folders")
 	allowExec := flags.Bool("allow-exec", false, "allow shell commands as the current local user")
+	readOnly := flags.Bool("read-only", false, "enforce read-only safety mode (block file writes/deletes and shell execution)")
 	token := flags.String("token", "", "Hub pairing token; prefer the name-derived environment variable or hidden prompt")
 	tokenEnv := flags.String("token-env", "", "environment variable containing the Hub pairing token; defaults from --name")
 	if err := flags.Parse(args); err != nil {
@@ -138,7 +139,7 @@ func cmdAgent(args []string) error {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	client, err := agent.NewClient(agent.ClientOptions{
 		Hub: *hubURL, Token: *token, TokenEnv: *tokenEnv, Name: *name,
-		Version: app.Version, AllowDirs: allowDirs, AllowExec: *allowExec, Log: logger,
+		Version: app.Version, AllowDirs: allowDirs, AllowExec: *allowExec, ReadOnly: *readOnly, Log: logger,
 	})
 	if err != nil {
 		return err

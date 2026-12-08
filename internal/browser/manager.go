@@ -46,6 +46,7 @@ type TabInfo struct {
 	ActiveTaskID   string `json:"active_task_id,omitempty"`
 	DetectedMode   string `json:"detected_mode,omitempty"`
 	DetectedModel  string `json:"detected_model,omitempty"`
+	ProgressText   string `json:"progress_text,omitempty"`
 	BreakerTripped bool   `json:"breaker_tripped,omitempty"`
 	BreakerReason  string `json:"breaker_reason,omitempty"`
 }
@@ -78,32 +79,52 @@ type DispatchSpec struct {
 	ThinkingLevel string `json:"thinking_level,omitempty"`
 	CheckpointKey string `json:"checkpoint_key,omitempty"`
 	WorkspacePath string `json:"workspace_path,omitempty"`
+	// ContinueTaskID 可选：指定在某个已有子任务的同一对话中无感续接追问（自动继承标签页/会话 URL 与工作区并裁剪冗余契约头）。
+	ContinueTaskID  string `json:"continue_task_id,omitempty"`
+	ConversationURL string `json:"conversation_url,omitempty"`
+}
+
+// ToolChange 描述子任务执行期间由 Hub 审计层自动捕获的一条真实文件或命令变更。
+type ToolChange struct {
+	Time         string   `json:"ts"`
+	Tool         string   `json:"tool"`
+	Target       string   `json:"target,omitempty"`
+	Summary      string   `json:"summary"`
+	Files        []string `json:"files,omitempty"`
+	Command      string   `json:"command,omitempty"`
+	LinesAdded   int      `json:"lines_added,omitempty"`
+	LinesRemoved int      `json:"lines_removed,omitempty"`
+	ExitCode     *int     `json:"exit_code,omitempty"`
 }
 
 // TaskSnapshot 描述并行子任务的实时状态或最终结果。
 type TaskSnapshot struct {
-	TaskID          string     `json:"task_id"`
-	Label           string     `json:"label,omitempty"`
-	Browser         string     `json:"browser"`
-	State           string     `json:"state"` // pending | running | completed | failed | cancelled
-	TabID           int        `json:"tab_id,omitempty"`
-	ConversationID  string     `json:"conversation_id,omitempty"`
-	ConversationURL string     `json:"conversation_url,omitempty"`
-	MCPApp          string     `json:"mcp_app,omitempty"`
-	Mode            string     `json:"mode,omitempty"`
-	Model           string     `json:"model,omitempty"`
-	ThinkingLevel   string     `json:"thinking_level,omitempty"`
-	CheckpointKey   string     `json:"checkpoint_key,omitempty"`
-	WorkspacePath   string     `json:"workspace_path,omitempty"`
-	PromptPreview   string     `json:"prompt_preview,omitempty"`
-	ResponseText    string     `json:"response_text,omitempty"`
-	Error           string     `json:"error,omitempty"`
-	AllowClicks     int        `json:"allow_clicks"`
-	ContinueClicks  int        `json:"continue_clicks"`
-	CreatedAt       time.Time  `json:"created_at"`
-	UpdatedAt       time.Time  `json:"updated_at"`
-	FinishedAt      *time.Time `json:"finished_at,omitempty"`
-	DurationMS      int64      `json:"duration_ms"`
+	TaskID          string       `json:"task_id"`
+	ContinuedFrom   string       `json:"continued_from,omitempty"`
+	Label           string       `json:"label,omitempty"`
+	Browser         string       `json:"browser"`
+	State           string       `json:"state"` // pending | running | completed | failed | cancelled
+	TabID           int          `json:"tab_id,omitempty"`
+	ConversationID  string       `json:"conversation_id,omitempty"`
+	ConversationURL string       `json:"conversation_url,omitempty"`
+	MCPApp          string       `json:"mcp_app,omitempty"`
+	Mode            string       `json:"mode,omitempty"`
+	Model           string       `json:"model,omitempty"`
+	ThinkingLevel   string       `json:"thinking_level,omitempty"`
+	CheckpointKey   string       `json:"checkpoint_key,omitempty"`
+	WorkspacePath   string       `json:"workspace_path,omitempty"`
+	PromptPreview   string       `json:"prompt_preview,omitempty"`
+	ProgressText    string       `json:"progress_text,omitempty"`
+	ResponseText    string       `json:"response_text,omitempty"`
+	ChangedFiles    []string     `json:"changed_files,omitempty"`
+	ToolChanges     []ToolChange `json:"tool_changes,omitempty"`
+	Error           string       `json:"error,omitempty"`
+	AllowClicks     int          `json:"allow_clicks"`
+	ContinueClicks  int          `json:"continue_clicks"`
+	CreatedAt       time.Time    `json:"created_at"`
+	UpdatedAt       time.Time    `json:"updated_at"`
+	FinishedAt      *time.Time   `json:"finished_at,omitempty"`
+	DurationMS      int64        `json:"duration_ms"`
 }
 
 // IsTerminal 报告任务是否已进入终态。
@@ -144,24 +165,26 @@ type wsMessage struct {
 	ConversationID  string `json:"conversation_id,omitempty"`
 	ConversationURL string `json:"conversation_url,omitempty"`
 	DetectedModel   string `json:"detected_model,omitempty"`
+	ProgressText    string `json:"progress_text,omitempty"`
 	AllowClicks     int    `json:"allow_clicks,omitempty"`
 	ContinueClicks  int    `json:"continue_clicks,omitempty"`
 	ResponseText    string `json:"response_text,omitempty"`
 }
 
 type dispatchRPCParams struct {
-	TaskID        string `json:"task_id"`
-	Label         string `json:"label,omitempty"`
-	Prompt        string `json:"prompt"`
-	MCPApp        string `json:"mcp_app,omitempty"`
-	UseMention    bool   `json:"use_mention"`
-	TabID         int    `json:"tab_id,omitempty"`
-	NewTab        bool   `json:"new_tab,omitempty"`
-	Mode          string `json:"mode,omitempty"`
-	Model         string `json:"model,omitempty"`
-	ThinkingLevel string `json:"thinking_level,omitempty"`
-	CheckpointKey string `json:"checkpoint_key,omitempty"`
-	WorkspacePath string `json:"workspace_path,omitempty"`
+	TaskID          string `json:"task_id"`
+	Label           string `json:"label,omitempty"`
+	Prompt          string `json:"prompt"`
+	MCPApp          string `json:"mcp_app,omitempty"`
+	UseMention      bool   `json:"use_mention"`
+	TabID           int    `json:"tab_id,omitempty"`
+	NewTab          bool   `json:"new_tab,omitempty"`
+	ConversationURL string `json:"conversation_url,omitempty"`
+	Mode            string `json:"mode,omitempty"`
+	Model           string `json:"model,omitempty"`
+	ThinkingLevel   string `json:"thinking_level,omitempty"`
+	CheckpointKey   string `json:"checkpoint_key,omitempty"`
+	WorkspacePath   string `json:"workspace_path,omitempty"`
 }
 
 type dispatchRPCResult struct {
@@ -643,6 +666,43 @@ func (m *Manager) Dispatch(ctx context.Context, spec DispatchSpec) (TaskSnapshot
 	}
 
 	m.mu.Lock()
+	continueID := strings.TrimSpace(spec.ContinueTaskID)
+	targetConvURL := strings.TrimSpace(spec.ConversationURL)
+	isContinuation := targetConvURL != ""
+	if continueID != "" {
+		prev := m.tasks[continueID]
+		if prev == nil {
+			m.mu.Unlock()
+			return TaskSnapshot{}, fmt.Errorf("未找到要续接的前置任务 %q（可能已过期或不存在）", continueID)
+		}
+		if !prev.snap.IsTerminal() {
+			m.mu.Unlock()
+			return TaskSnapshot{}, fmt.Errorf("前置任务 %q 当前仍在运行中（状态 %s），请先调 wait 等待其完成后再续接追问", continueID, prev.snap.State)
+		}
+		isContinuation = true
+		if strings.TrimSpace(spec.Browser) == "" && prev.snap.Browser != "" {
+			spec.Browser = prev.snap.Browser
+		}
+		if spec.TabID <= 0 && !spec.NewTab && prev.snap.TabID > 0 {
+			spec.TabID = prev.snap.TabID
+		}
+		if targetConvURL == "" && prev.snap.ConversationURL != "" {
+			targetConvURL = prev.snap.ConversationURL
+		}
+		if strings.TrimSpace(spec.MCPApp) == "" && prev.snap.MCPApp != "" {
+			spec.MCPApp = prev.snap.MCPApp
+		}
+		if strings.TrimSpace(spec.WorkspacePath) == "" && prev.snap.WorkspacePath != "" {
+			spec.WorkspacePath = prev.snap.WorkspacePath
+		}
+		if strings.TrimSpace(spec.CheckpointKey) == "" && prev.snap.CheckpointKey != "" {
+			spec.CheckpointKey = prev.snap.CheckpointKey
+		}
+		if strings.TrimSpace(spec.Label) == "" && prev.snap.Label != "" {
+			spec.Label = prev.snap.Label
+		}
+	}
+
 	client, err := m.pickClientLocked(spec.Browser)
 	if err != nil {
 		m.mu.Unlock()
@@ -665,20 +725,22 @@ func (m *Manager) Dispatch(ctx context.Context, spec DispatchSpec) (TaskSnapshot
 	entry := &taskEntry{
 		done: make(chan struct{}),
 		snap: TaskSnapshot{
-			TaskID:        taskID,
-			Label:         strings.TrimSpace(spec.Label),
-			Browser:       client.name,
-			State:         "pending",
-			TabID:         spec.TabID,
-			MCPApp:        mcpApp,
-			Mode:          strings.TrimSpace(spec.Mode),
-			Model:         strings.TrimSpace(spec.Model),
-			ThinkingLevel: strings.TrimSpace(spec.ThinkingLevel),
-			CheckpointKey: strings.TrimSpace(spec.CheckpointKey),
-			WorkspacePath: strings.TrimSpace(spec.WorkspacePath),
-			PromptPreview: clipUTF8(oneLine(prompt), 180),
-			CreatedAt:     now,
-			UpdatedAt:     now,
+			TaskID:          taskID,
+			ContinuedFrom:   continueID,
+			Label:           strings.TrimSpace(spec.Label),
+			Browser:         client.name,
+			State:           "pending",
+			TabID:           spec.TabID,
+			ConversationURL: targetConvURL,
+			MCPApp:          mcpApp,
+			Mode:            strings.TrimSpace(spec.Mode),
+			Model:           strings.TrimSpace(spec.Model),
+			ThinkingLevel:   strings.TrimSpace(spec.ThinkingLevel),
+			CheckpointKey:   strings.TrimSpace(spec.CheckpointKey),
+			WorkspacePath:   strings.TrimSpace(spec.WorkspacePath),
+			PromptPreview:   clipUTF8(oneLine(prompt), 180),
+			CreatedAt:       now,
+			UpdatedAt:       now,
 		},
 	}
 	m.tasks[taskID] = entry
@@ -686,24 +748,25 @@ func (m *Manager) Dispatch(ctx context.Context, spec DispatchSpec) (TaskSnapshot
 	m.pruneTasksLocked()
 	m.mu.Unlock()
 
-	finalPrompt := buildTaskPrompt(spec, mcpApp)
+	finalPrompt := buildTaskPrompt(spec, mcpApp, isContinuation)
 	dCtx, cancel := context.WithTimeout(ctx, rpcDispatchTimeout)
 	defer cancel()
 
 	var rpcRes dispatchRPCResult
 	err = m.callClient(dCtx, client, "dispatch_task", dispatchRPCParams{
-		TaskID:        taskID,
-		Label:         strings.TrimSpace(spec.Label),
-		Prompt:        finalPrompt,
-		MCPApp:        mcpApp,
-		UseMention:    useMention,
-		TabID:         spec.TabID,
-		NewTab:        spec.NewTab,
-		Mode:          strings.TrimSpace(spec.Mode),
-		Model:         strings.TrimSpace(spec.Model),
-		ThinkingLevel: strings.TrimSpace(spec.ThinkingLevel),
-		CheckpointKey: strings.TrimSpace(spec.CheckpointKey),
-		WorkspacePath: strings.TrimSpace(spec.WorkspacePath),
+		TaskID:          taskID,
+		Label:           strings.TrimSpace(spec.Label),
+		Prompt:          finalPrompt,
+		MCPApp:          mcpApp,
+		UseMention:      useMention,
+		TabID:           spec.TabID,
+		NewTab:          spec.NewTab,
+		ConversationURL: targetConvURL,
+		Mode:            strings.TrimSpace(spec.Mode),
+		Model:           strings.TrimSpace(spec.Model),
+		ThinkingLevel:   strings.TrimSpace(spec.ThinkingLevel),
+		CheckpointKey:   strings.TrimSpace(spec.CheckpointKey),
+		WorkspacePath:   strings.TrimSpace(spec.WorkspacePath),
 	}, &rpcRes)
 
 	m.mu.Lock()
@@ -765,6 +828,9 @@ func (m *Manager) applyTaskUpdate(browserName string, msg wsMessage) {
 	if msg.DetectedModel != "" {
 		entry.snap.Model = msg.DetectedModel
 	}
+	if msg.ProgressText != "" {
+		entry.snap.ProgressText = clipUTF8(oneLine(msg.ProgressText), 240)
+	}
 	m.transitionLocked(
 		entry,
 		msg.State,
@@ -805,6 +871,9 @@ func (m *Manager) transitionLocked(
 	}
 	entry.snap.UpdatedAt = now
 	entry.snap.DurationMS = now.Sub(entry.snap.CreatedAt).Milliseconds()
+	if entry.snap.IsTerminal() {
+		entry.snap.ProgressText = ""
+	}
 	if !wasTerminal && entry.snap.IsTerminal() {
 		fin := now
 		entry.snap.FinishedAt = &fin
@@ -942,12 +1011,26 @@ func (m *Manager) Cancel(ctx context.Context, taskIDs []string) []TaskSnapshot {
 	return m.GetTasks(ids, len(ids))
 }
 
-func buildTaskPrompt(spec DispatchSpec, mcpApp string) string {
+func buildTaskPrompt(spec DispatchSpec, mcpApp string, isContinuation bool) string {
 	body := strings.TrimSpace(spec.Prompt)
 	if spec.RawPrompt {
 		return body
 	}
 	var sb strings.Builder
+	if isContinuation {
+		sb.WriteString("【Omni-MCP 会话续接】\n")
+		sb.WriteString("- 请基于当前对话的已有上下文继续完成下方跟进要求（严禁递归调用 `gemini_web`）。\n")
+		if wp := strings.TrimSpace(spec.WorkspacePath); wp != "" {
+			fmt.Fprintf(&sb, "- 限定操作目录：`%s`\n", wp)
+		}
+		if ck := strings.TrimSpace(spec.CheckpointKey); ck != "" {
+			fmt.Fprintf(&sb, "- 完成后请更新检查点 `checkpoint(action=\"save\", key=%q)`。\n", ck)
+		}
+		sb.WriteString("- 全部工具调用与验证完成后，请在最终回复末尾单独附上一行 `【任务完成】`。\n\n")
+		sb.WriteString("【跟进任务】\n")
+		sb.WriteString(body)
+		return sb.String()
+	}
 	sb.WriteString("【Omni-MCP 并行子任务契约】\n")
 	if mcpApp != "" {
 		fmt.Fprintf(&sb, "- 请直接使用已连接的 `%s` MCP 工具（如 `glob`、`search`、`read`、`apply_patch`、`git_inspect`、`shell`、`checkpoint`）操作本地代码完成下方任务。\n", mcpApp)

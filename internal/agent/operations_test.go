@@ -2,6 +2,10 @@ package agent
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -116,5 +120,97 @@ func TestDisconnectedSessionCleanupStopsAndForgetsBackgroundProcesses(t *testing
 	client.mu.Unlock()
 	if remaining != 0 {
 		t.Fatalf("disconnected Agent still tracks %d processes", remaining)
+	}
+}
+
+func TestReadOnlyGuardAndUnifiedDiffOnWrite(t *testing.T) {
+	dir := t.TempDir()
+	samplePath := filepath.Join(dir, "service.go")
+	if err := os.WriteFile(samplePath, []byte("package main\n\nfunc port() int {\n\treturn 8080\n}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Read-only mode blocks writes/removes/mkdir/shell while permitting reads and reporting read_only=true.
+	roClient, err := NewClient(ClientOptions{
+		Hub:       "https://hub.example.com",
+		Token:     "test-token",
+		Name:      "ro-agent",
+		AllowDirs: []string{dir},
+		AllowExec: true,
+		ReadOnly:  true,
+		Log:       slog.New(slog.DiscardHandler),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer roClient.Close()
+
+	info, err := roClient.systemInfo(context.Background())
+	if err != nil || !info.ReadOnly || info.AllowExec {
+		t.Fatalf("expected ReadOnly=true and AllowExec=false in systemInfo, got %+v err=%v", info, err)
+	}
+	if _, err := roClient.readFile("service.go", 4096, false); err != nil {
+		t.Fatalf("read-only client must still read files, got: %v", err)
+	}
+	if err := roClient.writeFile(fleet.AgentFileWrite{
+		Path: "service.go",
+		Data: base64.StdEncoding.EncodeToString([]byte("overwritten")),
+	}); err == nil || !strings.Contains(err.Error(), "read-only safety mode") {
+		t.Fatalf("expected read-only write rejection, got: %v", err)
+	}
+	if err := roClient.remove("service.go"); err == nil || !strings.Contains(err.Error(), "read-only safety mode") {
+		t.Fatalf("expected read-only remove rejection, got: %v", err)
+	}
+	if err := roClient.mkdir("sub"); err == nil || !strings.Contains(err.Error(), "read-only safety mode") {
+		t.Fatalf("expected read-only mkdir rejection, got: %v", err)
+	}
+	if _, err := roClient.runCommand(context.Background(), fleet.AgentRunRequest{Command: "echo hi"}); err == nil || !strings.Contains(err.Error(), "read-only safety mode") {
+		t.Fatalf("expected read-only shell rejection, got: %v", err)
+	}
+
+	// 2. Normal read-write client emits compact Unified Diff on fs.write operation events.
+	var captured []Event
+	rwClient, err := NewClient(ClientOptions{
+		Hub:       "https://hub.example.com",
+		Token:     "test-token",
+		Name:      "rw-agent",
+		AllowDirs: []string{dir},
+		Log:       slog.New(slog.DiscardHandler),
+		OnEvent: func(ev Event) {
+			if ev.Kind == "operation" {
+				captured = append(captured, ev)
+			}
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rwClient.Close()
+
+	params, _ := json.Marshal(fleet.AgentFileWrite{
+		Path: "service.go",
+		Data: base64.StdEncoding.EncodeToString([]byte("package main\n\nfunc port() int {\n\treturn 9090\n}\n")),
+		Mode: 0o644,
+	})
+	resp := rwClient.handle(context.Background(), message{
+		Type:   "request",
+		ID:     "req-diff-1",
+		Method: "fs.write",
+		Params: params,
+	})
+	if resp.Error != "" {
+		t.Fatalf("rw fs.write failed: %s", resp.Error)
+	}
+	if len(captured) != 1 {
+		t.Fatalf("expected 1 operation event, got %d", len(captured))
+	}
+	ev := captured[0]
+	if !strings.Contains(ev.Summary, "(+1/-1)") {
+		t.Fatalf("expected (+1/-1) in event summary, got %q", ev.Summary)
+	}
+	if !strings.Contains(ev.Diff, "--- a/service.go") ||
+		!strings.Contains(ev.Diff, "-\treturn 8080") ||
+		!strings.Contains(ev.Diff, "+\treturn 9090") {
+		t.Fatalf("expected unified diff lines, got:\n%s", ev.Diff)
 	}
 }

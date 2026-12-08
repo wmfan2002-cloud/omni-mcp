@@ -331,6 +331,9 @@
     '.mcp-tool-call',
     'tool-call',
     'mcp-tool-call',
+    'spark-thinking-steps',
+    'thinking-overlay',
+    'model-thoughts',
     '.thinking-indicator',
     '[data-test-id*="tool-call"]',
     '[data-test-id*="tool_call"]',
@@ -374,6 +377,8 @@
       try {
         if (cur.id === 'gmah-hud') return true;
         if (cur.getAttribute && cur.getAttribute('data-gmah-ignore') === 'true') return true;
+        const cls = typeof cur.className === 'string' ? cur.className : ((cur.getAttribute && cur.getAttribute('class')) || '');
+        if (cls && /\bremy-plan-pill\b/i.test(cls)) return true;
         const tag = (cur.tagName || '').toUpperCase();
         if (
           tag === 'NAV' ||

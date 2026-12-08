@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -23,18 +24,19 @@ const (
 type geminiWebTool struct{ d *Deps }
 
 type geminiWebTaskInput struct {
-	Label         string `json:"label"`
-	Prompt        string `json:"prompt"`
-	RawPrompt     bool   `json:"raw_prompt"`
-	MCPApp        string `json:"mcp_app"`
-	UseMention    *bool  `json:"use_mention"`
-	TabID         int    `json:"tab_id"`
-	NewTab        bool   `json:"new_tab"`
-	Mode          string `json:"mode"`
-	Model         string `json:"model"`
-	ThinkingLevel string `json:"thinking_level"`
-	CheckpointKey string `json:"checkpoint_key"`
-	WorkspacePath string `json:"workspace_path"`
+	Label          string `json:"label"`
+	Prompt         string `json:"prompt"`
+	RawPrompt      bool   `json:"raw_prompt"`
+	MCPApp         string `json:"mcp_app"`
+	UseMention     *bool  `json:"use_mention"`
+	TabID          int    `json:"tab_id"`
+	NewTab         bool   `json:"new_tab"`
+	ContinueTaskID string `json:"continue_task_id"`
+	Mode           string `json:"mode"`
+	Model          string `json:"model"`
+	ThinkingLevel  string `json:"thinking_level"`
+	CheckpointKey  string `json:"checkpoint_key"`
+	WorkspacePath  string `json:"workspace_path"`
 }
 
 type geminiWebArgs struct {
@@ -47,6 +49,7 @@ type geminiWebArgs struct {
 	UseMention       *bool                `json:"use_mention"`
 	TabID            int                  `json:"tab_id"`
 	NewTab           bool                 `json:"new_tab"`
+	ContinueTaskID   string               `json:"continue_task_id"`
 	Mode             string               `json:"mode"`
 	Model            string               `json:"model"`
 	ThinkingLevel    string               `json:"thinking_level"`
@@ -64,18 +67,19 @@ func (t *geminiWebTool) Definition() mcp.ToolDef {
 	taskItemSchema := map[string]any{
 		"type": "object",
 		"properties": map[string]any{
-			"label":          strProp("子任务简短标签（如 worker-ui、worker-api）"),
-			"prompt":         strProp("派发给网页版 Gemini 的具体开发/调研/审查任务说明"),
-			"mcp_app":        strProp("在网页输入框开头通过 @ 唤起的 MCP 连接器名（留空默认取插件配置名，如 omni-mcp）"),
-			"use_mention":    boolProp("是否在开头自动输入并点选 @mcp_app 标签（默认 true）"),
-			"workspace_path": strProp("建议为该并行 Worker 分配的独立目录或 git worktree 路径"),
-			"checkpoint_key": strProp("可选：要求网页版 Gemini 完工后写入的 omni-mcp checkpoint key，便于结构化验收"),
-			"tab_id":         intProp("可选：指定复用的浏览器 tab_id（留空自动分配空闲无草稿标签页或后台新建）", 0, 0),
-			"new_tab":        boolProp("强制在后台新建独立 Gemini 对话标签页执行（多任务并行推荐 true）"),
-			"mode":           enumProp("可选：切换网页端模式 chat（对话）| task（Agent 任务模式）", "chat", "task"),
-			"model":          strProp("可选：切换目标模型（如 Carbon、Neon、Hydrogen、Auto、Pro、Thinking、Fast，也支持复合写法如 Task/Carbon:High）"),
-			"thinking_level": enumProp("可选：切换思考强度档位 low | medium | high", "low", "medium", "high"),
-			"raw_prompt":     boolProp("为 true 时按原样发送 prompt，不包裹并行子任务契约头（默认 false）"),
+			"label":            strProp("子任务简短标签（如 worker-ui、worker-api）"),
+			"prompt":           strProp("派发给网页版 Gemini 的具体开发/调研/审查任务说明"),
+			"mcp_app":          strProp("在网页输入框开头通过 @ 唤起的 MCP 连接器名（留空默认取插件配置名，如 omni-mcp）"),
+			"use_mention":      boolProp("是否在开头自动输入并点选 @mcp_app 标签（默认 true）"),
+			"workspace_path":   strProp("建议为该并行 Worker 分配的独立目录或 git worktree 路径"),
+			"checkpoint_key":   strProp("可选：要求网页版 Gemini 完工后写入的 omni-mcp checkpoint key，便于结构化验收"),
+			"tab_id":           intProp("可选：指定复用的浏览器 tab_id（留空自动分配空闲无草稿标签页或后台新建）", 0, 0),
+			"new_tab":          boolProp("强制在后台新建独立 Gemini 对话标签页执行（多任务并行推荐 true）"),
+			"continue_task_id": strProp("可选：在指定已有 task_id 的原对话中无感续接追问（自动复用或恢复原会话 URL 并精简提示词头）"),
+			"mode":             enumProp("可选：切换网页端模式 chat（对话）| task（Agent 任务模式）", "chat", "task"),
+			"model":            strProp("可选：切换目标模型（如 Carbon、Neon、Hydrogen、Auto、Pro、Thinking、Fast，也支持复合写法如 Task/Carbon:High）"),
+			"thinking_level":   enumProp("可选：切换思考强度档位 low | medium | high", "low", "medium", "high"),
+			"raw_prompt":       boolProp("为 true 时按原样发送 prompt，不包裹并行子任务契约头（默认 false）"),
 		},
 		"required":             []string{"prompt"},
 		"additionalProperties": false,
@@ -97,6 +101,7 @@ func (t *geminiWebTool) Definition() mcp.ToolDef {
 			"checkpoint_key":     strProp("要求网页版 Gemini 完工后保存进度的 checkpoint key"),
 			"tab_id":             intProp("可选：指定浏览器 tab_id", 0, 0),
 			"new_tab":            boolProp("强制在后台新建 Gemini 标签页"),
+			"continue_task_id":   strProp("可选：在指定已有 task_id 的原对话中继续追问（若标签页已关闭会自动按原会话 URL 重新打开）"),
 			"mode":               enumProp("可选：网页端对话模式 chat（对话）| task（Agent 任务模式）", "chat", "task"),
 			"model":              strProp("可选：目标模型名（如 Carbon、Neon、Hydrogen、Auto、Pro、Thinking、Fast，或复合写法 Task/Carbon:High）"),
 			"thinking_level":     enumProp("可选：思考强度档位 low | medium | high", "low", "medium", "high"),
@@ -114,6 +119,15 @@ func (t *geminiWebTool) Definition() mcp.ToolDef {
 			OpenWorldHint:   mcp.Ptr(true),
 		},
 	}
+}
+
+// VisibleTo 默认仅向本地 CLI / IDE 静态 Bearer（及免鉴权调试）会话暴露 gemini_web，
+// 对网页端 OAuth 会话自动隐藏，无需维护双端口即可在协议层杜绝网页版 Gemini 递归派单。
+func (t *geminiWebTool) VisibleTo(p mcp.Principal) bool {
+	if t.d != nil && t.d.Cfg != nil && t.d.Cfg.Auth.AllowOAuthGeminiWeb {
+		return true
+	}
+	return p.Method != "oauth" && p.Method != "anon-handshake"
 }
 
 func (t *geminiWebTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.CallToolResult, error) {
@@ -143,6 +157,7 @@ func (t *geminiWebTool) handleStatus(ctx context.Context, a geminiWebArgs) (*mcp
 	browsers := t.d.Browser.RefreshTabs(ctx, a.Browser)
 	ids := collectTaskIDs(a.TaskID, a.TaskIDs)
 	tasks := t.d.Browser.GetTasks(ids, 15)
+	t.enrichTasksWithAudit(tasks)
 
 	var sb strings.Builder
 	if len(browsers) == 0 {
@@ -200,6 +215,9 @@ func (t *geminiWebTool) handleStatus(ctx context.Context, a geminiWebArgs) (*mcp
 				if tb.DetectedModel != "" {
 					flags = append(flags, "模型:"+tb.DetectedModel)
 				}
+				if tb.Busy && tb.ProgressText != "" {
+					flags = append(flags, "进度:"+truncate(tb.ProgressText, 80))
+				}
 				fmt.Fprintf(&sb, "  · tab#%d [%s] %s\n", tb.TabID, strings.Join(flags, " · "), tb.URL)
 			}
 		}
@@ -252,25 +270,27 @@ func (t *geminiWebTool) handleDispatch(ctx context.Context, a geminiWebArgs) (*m
 			if thinkingLevel == "" {
 				thinkingLevel = a.ThinkingLevel
 			}
-			newTab := item.NewTab || a.NewTab || (len(a.Tasks) > 1 && item.TabID == 0)
+			contID := strings.TrimSpace(item.ContinueTaskID)
+			newTab := item.NewTab || a.NewTab || (len(a.Tasks) > 1 && item.TabID == 0 && contID == "")
 			label := strings.TrimSpace(item.Label)
 			if label == "" {
 				label = fmt.Sprintf("worker-%d", i+1)
 			}
 			specs = append(specs, browser.DispatchSpec{
-				Browser:       a.Browser,
-				Label:         label,
-				Prompt:        item.Prompt,
-				RawPrompt:     item.RawPrompt || a.RawPrompt,
-				MCPApp:        mcpApp,
-				UseMention:    useMention,
-				TabID:         item.TabID,
-				NewTab:        newTab,
-				Mode:          mode,
-				Model:         model,
-				ThinkingLevel: thinkingLevel,
-				CheckpointKey: item.CheckpointKey,
-				WorkspacePath: item.WorkspacePath,
+				Browser:        a.Browser,
+				Label:          label,
+				Prompt:         item.Prompt,
+				RawPrompt:      item.RawPrompt || a.RawPrompt,
+				MCPApp:         mcpApp,
+				UseMention:     useMention,
+				TabID:          item.TabID,
+				NewTab:         newTab,
+				ContinueTaskID: contID,
+				Mode:           mode,
+				Model:          model,
+				ThinkingLevel:  thinkingLevel,
+				CheckpointKey:  item.CheckpointKey,
+				WorkspacePath:  item.WorkspacePath,
 			})
 		}
 	} else {
@@ -278,19 +298,20 @@ func (t *geminiWebTool) handleDispatch(ctx context.Context, a geminiWebArgs) (*m
 			return mcp.ToolError("action=dispatch 必须提供 prompt（单任务）或非空的 tasks 数组（多任务并行）"), nil
 		}
 		specs = append(specs, browser.DispatchSpec{
-			Browser:       a.Browser,
-			Label:         a.Label,
-			Prompt:        a.Prompt,
-			RawPrompt:     a.RawPrompt,
-			MCPApp:        a.MCPApp,
-			UseMention:    a.UseMention,
-			TabID:         a.TabID,
-			NewTab:        a.NewTab,
-			Mode:          a.Mode,
-			Model:         a.Model,
-			ThinkingLevel: a.ThinkingLevel,
-			CheckpointKey: a.CheckpointKey,
-			WorkspacePath: a.WorkspacePath,
+			Browser:        a.Browser,
+			Label:          a.Label,
+			Prompt:         a.Prompt,
+			RawPrompt:      a.RawPrompt,
+			MCPApp:         a.MCPApp,
+			UseMention:     a.UseMention,
+			TabID:          a.TabID,
+			NewTab:         a.NewTab,
+			ContinueTaskID: strings.TrimSpace(a.ContinueTaskID),
+			Mode:           a.Mode,
+			Model:          a.Model,
+			ThinkingLevel:  a.ThinkingLevel,
+			CheckpointKey:  a.CheckpointKey,
+			WorkspacePath:  a.WorkspacePath,
 		})
 	}
 
@@ -406,6 +427,7 @@ func (t *geminiWebTool) waitAndFormat(
 			}
 		}
 	}
+	t.enrichTasksWithAudit(snaps)
 
 	budget := normalizeRespBudget(maxChars)
 	perTask := max(1000, budget/max(1, len(snaps)))
@@ -461,6 +483,52 @@ func (t *geminiWebTool) handleCancel(ctx context.Context, a geminiWebArgs) (*mcp
 	}), nil
 }
 
+func (t *geminiWebTool) enrichTasksWithAudit(snaps []browser.TaskSnapshot) {
+	if t.d == nil || t.d.Audit == nil || len(snaps) == 0 {
+		return
+	}
+	now := time.Now().UTC()
+	for i := range snaps {
+		s := &snaps[i]
+		if s.CreatedAt.IsZero() {
+			continue
+		}
+		until := now
+		if s.FinishedAt != nil && !s.FinishedAt.IsZero() {
+			until = *s.FinishedAt
+		}
+		records := t.d.Audit.RecentChanges(s.CreatedAt, until, s.WorkspacePath, s.CheckpointKey)
+		if len(records) == 0 {
+			continue
+		}
+		files := make([]string, 0, 8)
+		if len(records) > 30 {
+			records = records[len(records)-30:]
+		}
+		changes := make([]browser.ToolChange, 0, len(records))
+		for _, r := range records {
+			for _, f := range r.Files {
+				if f != "" && !slices.Contains(files, f) {
+					files = append(files, f)
+				}
+			}
+			changes = append(changes, browser.ToolChange{
+				Time:         r.Time.Format(time.RFC3339),
+				Tool:         r.Tool,
+				Target:       r.Target,
+				Summary:      r.Summary,
+				Files:        r.Files,
+				Command:      r.Command,
+				LinesAdded:   r.LinesAdded,
+				LinesRemoved: r.LinesRemoved,
+				ExitCode:     r.ExitCode,
+			})
+		}
+		s.ChangedFiles = files
+		s.ToolChanges = changes
+	}
+}
+
 func formatTaskSummary(sb *strings.Builder, s browser.TaskSnapshot, includeBody bool, bodyLimit int) {
 	label := ""
 	if s.Label != "" {
@@ -478,13 +546,35 @@ func formatTaskSummary(sb *strings.Builder, s browser.TaskSnapshot, includeBody 
 	if s.CheckpointKey != "" {
 		cpTag = " · checkpoint:" + s.CheckpointKey
 	}
-	fmt.Fprintf(sb, "\n- **%s**%s — `%s`%s%s%s · %.1fs（自动允许 %d 次）\n",
-		s.TaskID, label, s.State, mcpTag, tabTag, cpTag, float64(s.DurationMS)/1000.0, s.AllowClicks)
+	contTag := ""
+	if s.ContinuedFrom != "" {
+		contTag = " · 续接:" + s.ContinuedFrom
+	}
+	fmt.Fprintf(sb, "\n- **%s**%s — `%s`%s%s%s%s · %.1fs（自动允许 %d 次）\n",
+		s.TaskID, label, s.State, mcpTag, tabTag, cpTag, contTag, float64(s.DurationMS)/1000.0, s.AllowClicks)
 	if s.ConversationURL != "" {
 		fmt.Fprintf(sb, "  会话：%s\n", s.ConversationURL)
 	}
 	if s.WorkspacePath != "" {
 		fmt.Fprintf(sb, "  目录：`%s`\n", s.WorkspacePath)
+	}
+	if !s.IsTerminal() && s.ProgressText != "" {
+		fmt.Fprintf(sb, "  进度：%s\n", s.ProgressText)
+	}
+	if len(s.ToolChanges) > 0 {
+		if len(s.ChangedFiles) > 0 {
+			preview := s.ChangedFiles
+			suffix := ""
+			if len(preview) > 5 {
+				suffix = fmt.Sprintf(" 等共 %d 个文件", len(preview))
+				preview = preview[:5]
+			}
+			fmt.Fprintf(sb, "  变更实录：修改文件 `%s`%s（共捕获 %d 次工具动作）\n",
+				strings.Join(preview, "`, `"), suffix, len(s.ToolChanges))
+		} else {
+			fmt.Fprintf(sb, "  变更实录：捕获 %d 次工具动作（最新：%s）\n",
+				len(s.ToolChanges), s.ToolChanges[len(s.ToolChanges)-1].Summary)
+		}
 	}
 	if s.Error != "" {
 		fmt.Fprintf(sb, "  错误：%s\n", s.Error)

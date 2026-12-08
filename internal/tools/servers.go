@@ -82,6 +82,7 @@ type hostStatus struct {
 	OS        string
 	Shell     string
 	AllowExec bool
+	ReadOnly  bool
 	Load      string
 	Mem       string
 	Disk      string
@@ -229,6 +230,7 @@ func (t *serversTool) probeHost(ctx context.Context, h fleet.Host) hostStatus {
 			Version   string `json:"version"`
 			Workdir   string `json:"workdir"`
 			AllowExec bool   `json:"allow_exec"`
+			ReadOnly  bool   `json:"read_only"`
 		}
 		if err := t.d.fleetOrLocal().AgentCall(ctx, h.Name, "system.info", struct{}{}, &info); err != nil {
 			st.Err = err.Error()
@@ -240,6 +242,7 @@ func (t *serversTool) probeHost(ctx context.Context, h fleet.Host) hostStatus {
 		st.OS = info.OS
 		st.Shell = info.Shell
 		st.AllowExec = info.AllowExec
+		st.ReadOnly = info.ReadOnly
 		st.Disk = info.Workdir
 		return st
 	}
@@ -318,7 +321,9 @@ func (t *serversTool) renderOverview(statuses []hostStatus, cached bool) *mcp.Ca
 			line += "在线"
 			if st.Agent {
 				line += " · " + st.OS + " Agent · " + st.Shell
-				if st.AllowExec {
+				if st.ReadOnly {
+					line += " · 只读安全模式"
+				} else if st.AllowExec {
 					line += " · 命令执行已启用"
 				} else {
 					line += " · 命令执行已禁用"
@@ -350,6 +355,9 @@ func (t *serversTool) renderOverview(statuses []hostStatus, cached bool) *mcp.Ca
 			item["os"] = st.OS
 			item["shell"] = st.Shell
 			item["command_execution"] = st.AllowExec
+			if st.ReadOnly {
+				item["read_only"] = true
+			}
 		}
 		if st.Hostname != "" {
 			item["hostname"] = st.Hostname
@@ -387,6 +395,7 @@ func (t *serversTool) detail(cc *mcp.CallContext, target targetInfo) (*mcp.CallT
 			Version   string   `json:"version"`
 			Workdir   string   `json:"workdir"`
 			AllowExec bool     `json:"allow_exec"`
+			ReadOnly  bool     `json:"read_only"`
 			GuideDocs []string `json:"guide_docs"`
 		}
 		if err := t.d.fleetOrLocal().AgentCall(cc.Ctx, target.name, "system.info", struct{}{}, &info); err != nil {
@@ -397,6 +406,10 @@ func (t *serversTool) detail(cc *mcp.CallContext, target targetInfo) (*mcp.CallT
 			status = "启用"
 		}
 		result := map[string]any{"target": target.name, "os": info.OS, "shell": info.Shell, "agent_version": info.Version, "workdir": info.Workdir, "command_execution": info.AllowExec}
+		if info.ReadOnly {
+			status = "禁用（只读安全模式）"
+			result["read_only"] = true
+		}
 		text := fmt.Sprintf("%s Agent %s\n工作目录：%s\nShell：%s\n命令执行：%s", info.OS, info.Name, info.Workdir, info.Shell, status)
 		if len(info.GuideDocs) > 0 {
 			result["guide_docs"] = info.GuideDocs

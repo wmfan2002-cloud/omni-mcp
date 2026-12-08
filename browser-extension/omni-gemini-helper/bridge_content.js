@@ -75,6 +75,22 @@
     '.pending-response'
   ].join(',');
 
+  const LIVE_PROGRESS_SELECTOR = [
+    'spark-thinking-steps',
+    'thinking-overlay',
+    'model-thoughts',
+    '.thinking-steps',
+    '.thinking-indicator',
+    '[data-test-id*="thinking"]',
+    'mcp-tool-call',
+    'tool-call',
+    '.mcp-tool-call',
+    '.tool-execution'
+  ].join(',');
+
+  const PROGRESS_NOISE_LINE_RE =
+    /^(?:thinking|show\s*thinking|hide\s*thinking|thought\s*process|thoughts?|expand|collapse|check|done|expand_more|expand_less|chevron_right|keyboard_arrow_down|keyboard_arrow_up|psychology|auto_awesome|思考(?:中|过程)?|显示思路|隐藏思路|展开|收起)$/i;
+
   function isStrictlyVisibleElement(el, win) {
     if (!el || el.nodeType !== 1) return false;
     if (el.hidden === true || el.disabled === true) return false;
@@ -144,6 +160,39 @@
       }
     }
     return false;
+  }
+
+  function extractLiveThinkingProgress(turnEl, doc, win) {
+    const nodes = [];
+    if (turnEl && typeof turnEl.querySelectorAll === 'function') {
+      try {
+        const localHits = turnEl.querySelectorAll(LIVE_PROGRESS_SELECTOR);
+        for (let i = 0; i < localHits.length; i++) nodes.push(localHits[i]);
+      } catch (_) {}
+    }
+    if (nodes.length === 0 && doc) {
+      const globalHits = queryDeep(doc, LIVE_PROGRESS_SELECTOR);
+      for (let i = 0; i < globalHits.length; i++) nodes.push(globalHits[i]);
+    }
+    let bestLine = '';
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i];
+      if (!node || (node.closest && node.closest('#gmah-hud, nav, aside, header'))) continue;
+      if (!isStrictlyVisibleElement(node, win)) continue;
+      const raw = String(node.innerText || node.textContent || '');
+      if (!raw.trim()) continue;
+      const lines = raw
+        .split(/\r?\n/)
+        .map((l) => l.replace(/[\u200B-\u200D\uFEFF]+/g, '').replace(/\s+/g, ' ').trim())
+        .filter((l) => l.length >= 2 && !PROGRESS_NOISE_LINE_RE.test(l));
+      if (lines.length > 0) {
+        bestLine = lines[lines.length - 1];
+      }
+    }
+    if (bestLine.length > 180) {
+      bestLine = bestLine.slice(0, 180) + '…';
+    }
+    return bestLine;
   }
 
   /**
@@ -834,17 +883,23 @@
       const breakerTripped = Boolean(eng && eng.circuitBreaker && eng.circuitBreaker.tripped);
       const breakerReason = breakerTripped ? String((eng.circuitBreaker && eng.circuitBreaker.reason) || '') : '';
       const modeInfo = !nonChat ? findComposerModeControls(doc, win) : { activeMode: '' };
+      const isBusy = Boolean(activeTask || strictStop || toolBusy || engBusy);
+      const liveProgress =
+        isBusy && !nonChat
+          ? extractLiveThinkingProgress(latestTurn, doc, win) || (activeTask && activeTask.lastProgressText) || ''
+          : '';
 
       return {
         url,
         title: (doc && doc.title) || 'Gemini',
         non_chat: nonChat,
         conversation_id: extractConvId(url),
-        busy: Boolean(activeTask || strictStop || toolBusy || engBusy),
+        busy: isBusy,
         has_draft: hasDraft,
         active_task_id: activeTask ? activeTask.taskId : '',
         detected_mode: modeInfo.activeMode || (activeTask && activeTask.detectedMode) || '',
         detected_model: getDetectedModel() || (activeTask && activeTask.detectedModel) || '',
+        progress_text: liveProgress,
         breaker_tripped: breakerTripped,
         breaker_reason: breakerReason
       };
@@ -865,6 +920,7 @@
           conversation_url: url,
           detected_mode: liveMode || (activeTask && activeTask.detectedMode) || '',
           detected_model: getDetectedModel() || (activeTask && activeTask.detectedModel) || '',
+          progress_text: state === 'running' ? ((activeTask && activeTask.lastProgressText) || '') : '',
           allow_clicks: allowDelta,
           continue_clicks: contDelta
         },
@@ -962,6 +1018,16 @@
       const turnSpinnerOrApproval = hasActiveTurnSpinnerOrPendingApproval(latestTurn, doc, win);
       const engRecovering = Boolean(eng && eng.stallRecovery);
       const turnHasFooterActions = hasNewTurn && hasTurnCompletionActions(latestTurn, win);
+      const liveProgress = extractLiveThinkingProgress(latestTurn, doc, win);
+      if (liveProgress && liveProgress !== task.lastProgressText) {
+        task.lastProgressText = liveProgress;
+        task.sawActivity = true;
+        task.lastProgressAt = now;
+        if (!task.lastProgressEmitAt || now - task.lastProgressEmitAt >= 1200) {
+          task.lastProgressEmitAt = now;
+          emitTaskUpdate('running', { progress_text: liveProgress });
+        }
+      }
 
       if (curFp && curFp !== task.lastSeenFp) {
         task.lastSeenFp = curFp;
@@ -1282,6 +1348,8 @@
           lastSeenFp: baseFp,
           lastFpChangeAt: nowTs,
           lastProgressAt: nowTs,
+          lastProgressText: '',
+          lastProgressEmitAt: 0,
           sawActivity: true,
           baseAllow: getAllowCount(),
           baseCont: getContinueCount(),
@@ -1357,6 +1425,8 @@
         lastSeenFp: baselineFp,
         lastFpChangeAt: startNow,
         lastProgressAt: startNow,
+        lastProgressText: '',
+        lastProgressEmitAt: 0,
         sawActivity: false,
         baseAllow: getAllowCount(),
         baseCont: getContinueCount(),
@@ -1624,6 +1694,7 @@
     findMentionOption,
     findComposerModeControls,
     extractCleanAssistantText,
+    extractLiveThinkingProgress,
     hasTurnCompletionActions,
     triggerEditorTyping,
     appendPromptPreservingChips,

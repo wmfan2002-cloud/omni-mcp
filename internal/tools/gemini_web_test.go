@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/coder/websocket"
 
+	"omni-mcp/internal/audit"
 	"omni-mcp/internal/browser"
 	"omni-mcp/internal/config"
 	"omni-mcp/internal/mcp"
@@ -157,5 +159,218 @@ func TestGeminiWebToolParallelDispatchStatusWaitCancel(t *testing.T) {
 	cancelRes, err := tool.Call(cc, cancelArgs)
 	if err != nil || cancelRes.IsError || !strings.Contains(cancelRes.Content[0].Text, "cancelled") {
 		t.Fatalf("cancel failed: err=%v res=%+v", err, cancelRes)
+	}
+}
+
+func TestGeminiWebZeroConfigAntiRecursionIsolation(t *testing.T) {
+	mgr := browser.NewManager(browser.Options{ServerVersion: "test"})
+	defer mgr.Close()
+	cfg := config.Default()
+	cfg.Auth.StaticTokens = []config.StaticToken{{Name: "cli", Token: "tok-123"}}
+	_ = cfg.Normalize()
+
+	srv := mcp.NewServer(mcp.Implementation{Name: "omni-mcp", Version: "test"}, nil, slog.New(slog.DiscardHandler))
+	srv.Register(&geminiWebTool{d: &Deps{Cfg: cfg, Browser: mgr}}, &checkpointTool{d: &Deps{Cfg: cfg}})
+
+	// 1. Static Bearer session (Claude Code / Codex / Cursor) sees gemini_web
+	staticCtx := mcp.WithPrincipal(context.Background(), mcp.Principal{Subject: "cli", Method: "static"})
+	listStatic := srv.Dispatch(staticCtx, "s1", mcp.ProtocolLatest, &mcp.Message{JSONRPC: "2.0", ID: json.RawMessage(`1`), Method: "tools/list"})
+	rawStatic, _ := json.Marshal(listStatic.Result)
+	if !strings.Contains(string(rawStatic), `"gemini_web"`) {
+		t.Fatalf("expected static Bearer principal to see gemini_web, got: %s", string(rawStatic))
+	}
+
+	// 2. Web OAuth session (dispatched Gemini Web Worker) automatically hides gemini_web from tools/list AND blocks direct call
+	oauthCtx := mcp.WithPrincipal(context.Background(), mcp.Principal{Subject: "web-user", Method: "oauth"})
+	listOAuth := srv.Dispatch(oauthCtx, "s2", mcp.ProtocolLatest, &mcp.Message{JSONRPC: "2.0", ID: json.RawMessage(`2`), Method: "tools/list"})
+	rawOAuth, _ := json.Marshal(listOAuth.Result)
+	if strings.Contains(string(rawOAuth), `"gemini_web"`) {
+		t.Fatalf("expected OAuth session to hide gemini_web by default, got: %s", string(rawOAuth))
+	}
+	callOAuth := srv.Dispatch(oauthCtx, "s2", mcp.ProtocolLatest, &mcp.Message{
+		JSONRPC: "2.0",
+		ID:      json.RawMessage(`3`),
+		Method:  "tools/call",
+		Params:  json.RawMessage(`{"name":"gemini_web","arguments":{"action":"status"}}`),
+	})
+	rawCallOAuth, _ := json.Marshal(callOAuth.Result)
+	if !strings.Contains(string(rawCallOAuth), `"isError":true`) || !strings.Contains(string(rawCallOAuth), "自动隐藏子代理调度工具") {
+		t.Fatalf("expected OAuth direct call to gemini_web to be rejected with self-healing hint, got: %s", string(rawCallOAuth))
+	}
+
+	// 3. Opt-in AllowOAuthGeminiWeb=true exposes gemini_web to OAuth sessions
+	cfg.Auth.AllowOAuthGeminiWeb = true
+	listOptIn := srv.Dispatch(oauthCtx, "s2", mcp.ProtocolLatest, &mcp.Message{JSONRPC: "2.0", ID: json.RawMessage(`4`), Method: "tools/list"})
+	rawOptIn, _ := json.Marshal(listOptIn.Result)
+	if !strings.Contains(string(rawOptIn), `"gemini_web"`) {
+		t.Fatalf("expected AllowOAuthGeminiWeb=true to expose gemini_web, got: %s", string(rawOptIn))
+	}
+}
+
+func TestGeminiWebContinueTaskProgressAndAuditToolChanges(t *testing.T) {
+	mgr := browser.NewManager(browser.Options{ServerVersion: "test"})
+	defer mgr.Close()
+
+	cfg := config.Default()
+	cfg.Audit.Enabled = false
+	_ = cfg.Normalize()
+	aud, err := audit.New(cfg.Audit, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool := &geminiWebTool{d: &Deps{Cfg: cfg, Browser: mgr, Audit: aud}}
+	cc := &mcp.CallContext{Ctx: context.Background(), Principal: mcp.Principal{Subject: "cli", Method: "static"}}
+
+	srv := httptest.NewServer(mgr)
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/browser/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+
+	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello","name":"dev-chrome","default_mcp_app":"omni-mcp","max_parallel_tabs":3,"tabs":[]}`))
+	_, _, _ = conn.Read(ctx)
+
+	var lastDispatchParams map[string]any
+	go func() {
+		for {
+			_, raw, rerr := conn.Read(ctx)
+			if rerr != nil {
+				return
+			}
+			var msg map[string]any
+			if json.Unmarshal(raw, &msg) != nil {
+				continue
+			}
+			method, _ := msg["method"].(string)
+			reqID, _ := msg["id"].(string)
+			switch method {
+			case "list_tabs":
+				reply, _ := json.Marshal(map[string]any{
+					"type": "response",
+					"id":   reqID,
+					"result": map[string]any{
+						"tabs": []map[string]any{
+							{"tab_id": 77, "url": "https://gemini.google.com/app/conv_first", "busy": true, "has_draft": false, "progress_text": "正在分析 auth.go 并执行补丁"},
+						},
+					},
+				})
+				_ = conn.Write(ctx, websocket.MessageText, reply)
+			case "dispatch_task":
+				params, _ := msg["params"].(map[string]any)
+				lastDispatchParams = params
+				taskID, _ := params["task_id"].(string)
+				convURL, _ := params["conversation_url"].(string)
+				if convURL == "" {
+					convURL = "https://gemini.google.com/app/conv_first"
+				}
+				reply, _ := json.Marshal(map[string]any{
+					"type": "response",
+					"id":   reqID,
+					"result": map[string]any{
+						"accepted":         true,
+						"tab_id":           77,
+						"conversation_url": convURL,
+						"state":            "running",
+					},
+				})
+				_ = conn.Write(ctx, websocket.MessageText, reply)
+
+				go func(id, cURL string) {
+					time.Sleep(25 * time.Millisecond)
+					prog, _ := json.Marshal(map[string]any{
+						"type":          "task_update",
+						"task_id":       id,
+						"state":         "running",
+						"tab_id":        77,
+						"progress_text": "思考中：正在验证单元测试",
+					})
+					_ = conn.Write(ctx, websocket.MessageText, prog)
+
+					// Simulate Gemini Web Worker calling apply_patch & shell against Hub during this task window
+					aud.RecordChange(audit.ActionChange{
+						Tool:         "apply_patch",
+						Files:        []string{"/repo/wt-auth/login.go"},
+						LinesAdded:   12,
+						LinesRemoved: 3,
+						Summary:      "修改 1 个文件 (+12/-3)",
+					})
+					exitZero := 0
+					aud.RecordChange(audit.ActionChange{
+						Tool:     "shell",
+						Workdir:  "/repo/wt-auth",
+						Command:  "go test ./...",
+						ExitCode: &exitZero,
+						Summary:  "go test ./... (exit=0)",
+					})
+					// Unrelated workspace mutation must be filtered out
+					aud.RecordChange(audit.ActionChange{
+						Tool:    "apply_patch",
+						Files:   []string{"/repo/wt-other/unrelated.go"},
+						Summary: "修改其他目录",
+					})
+
+					time.Sleep(35 * time.Millisecond)
+					done, _ := json.Marshal(map[string]any{
+						"type":             "task_update",
+						"task_id":          id,
+						"state":            "completed",
+						"tab_id":           77,
+						"conversation_url": cURL,
+						"response_text":    "已完成修复并验证通过。\n【任务完成】",
+					})
+					_ = conn.Write(ctx, websocket.MessageText, done)
+				}(taskID, convURL)
+			}
+		}
+	}()
+
+	// 1. Dispatch initial task with wait=true and verify automatic tool_changes aggregation
+	res1, err := tool.Call(cc, json.RawMessage(`{"action":"dispatch","label":"auth-fix","prompt":"修复登录鉴权","workspace_path":"/repo/wt-auth","wait":true}`))
+	if err != nil || res1.IsError {
+		t.Fatalf("first dispatch failed: err=%v res=%+v", err, res1)
+	}
+	out1 := res1.Content[0].Text
+	if !strings.Contains(out1, "变更实录：修改文件 `/repo/wt-auth/login.go`") || strings.Contains(out1, "unrelated.go") {
+		t.Fatalf("expected scoped tool_changes in wait output without unrelated workspace files, got:\n%s", out1)
+	}
+	snaps1 := res1.StructuredContent.(map[string]any)["tasks"].([]browser.TaskSnapshot)
+	firstID := snaps1[0].TaskID
+	if len(snaps1[0].ToolChanges) != 2 || len(snaps1[0].ChangedFiles) != 1 {
+		t.Fatalf("expected 2 scoped ToolChanges and 1 ChangedFile, got %+v", snaps1[0])
+	}
+
+	// 2. Dispatch follow-up via continue_task_id -> must inherit conversation_url & workspace_path and use slim continuation prompt
+	contReq, _ := json.Marshal(map[string]any{
+		"action":           "dispatch",
+		"continue_task_id": firstID,
+		"prompt":           "请再补充一个空密码单元测试",
+		"wait":             true,
+	})
+	res2, err := tool.Call(cc, contReq)
+	if err != nil || res2.IsError {
+		t.Fatalf("continuation dispatch failed: err=%v res=%+v", err, res2)
+	}
+	sentPrompt, _ := lastDispatchParams["prompt"].(string)
+	sentConvURL, _ := lastDispatchParams["conversation_url"].(string)
+	if sentConvURL != "https://gemini.google.com/app/conv_first" {
+		t.Fatalf("expected inherited conversation_url, got %q", sentConvURL)
+	}
+	if !strings.Contains(sentPrompt, "【Omni-MCP 会话续接】") || strings.Contains(sentPrompt, "【Omni-MCP 并行子任务契约】") {
+		t.Fatalf("expected slim continuation prompt header, got:\n%s", sentPrompt)
+	}
+	if !strings.Contains(res2.Content[0].Text, "续接:"+firstID) {
+		t.Fatalf("expected continuation badge in output, got:\n%s", res2.Content[0].Text)
+	}
+
+	// 3. Status renders live tab progress_text
+	stRes, err := tool.Call(cc, json.RawMessage(`{"action":"status"}`))
+	if err != nil || stRes.IsError || !strings.Contains(stRes.Content[0].Text, "进度:正在分析 auth.go 并执行补丁") {
+		t.Fatalf("expected live progress_text in status output, got:\n%s", stRes.Content[0].Text)
 	}
 }

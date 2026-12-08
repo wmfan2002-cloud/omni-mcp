@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"omni-mcp/internal/audit"
 	"omni-mcp/internal/fleet"
 	"omni-mcp/internal/mcp"
 	"omni-mcp/internal/policy"
@@ -259,6 +260,17 @@ func (t *shellTool) runForeground(cc *mcp.CallContext, a shellArgs, target targe
 		}
 		return mcp.ToolError("%s", targetError(target.name, err)), nil
 	}
+	exitCopy := res.ExitCode
+	cleanCmd := truncate(strings.Join(strings.Fields(a.Command), " "), 220)
+	t.d.Audit.RecordChange(audit.ActionChange{
+		Tool:     "shell",
+		Target:   auditTarget(target),
+		Action:   "exec",
+		Workdir:  workdir,
+		Command:  cleanCmd,
+		ExitCode: &exitCopy,
+		Summary:  fmt.Sprintf("%s (exit=%d)", truncate(cleanCmd, 120), res.ExitCode),
+	})
 
 	var sb strings.Builder
 	if target.labeled {
@@ -373,6 +385,15 @@ func (t *shellTool) runBackground(cc *mcp.CallContext, a shellArgs, target targe
 		_ = proc.Signal(fleet.SignalTERM)
 		return mcp.ToolError("%s", err.Error()), nil
 	}
+	cleanCmd := truncate(strings.Join(strings.Fields(a.Command), " "), 220)
+	t.d.Audit.RecordChange(audit.ActionChange{
+		Tool:    "shell",
+		Target:  auditTarget(target),
+		Action:  "bg_start",
+		Workdir: workdir,
+		Command: cleanCmd,
+		Summary: fmt.Sprintf("后台启动 %s (%s)", p.ID, truncate(cleanCmd, 110)),
+	})
 	go func() {
 		defer cancel()
 		code, waitErr := proc.Wait()

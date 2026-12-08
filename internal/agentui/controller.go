@@ -28,6 +28,7 @@ type UIEvent struct {
 	Kind       string    `json:"kind"` // connecting | connected | disconnected | operation | system
 	Method     string    `json:"method,omitempty"`
 	Summary    string    `json:"summary,omitempty"`
+	Diff       string    `json:"diff,omitempty"`
 	DurationMs int64     `json:"duration_ms,omitempty"`
 	Error      string    `json:"error,omitempty"`
 	RetryInSec int       `json:"retry_in_sec,omitempty"`
@@ -66,6 +67,7 @@ type ConfigUpdate struct {
 	Name        string   `json:"name"`
 	AllowDirs   []string `json:"allow_dirs"`
 	AllowExec   bool     `json:"allow_exec"`
+	ReadOnly    bool     `json:"read_only"`
 	AutoConnect bool     `json:"auto_connect"`
 	SaveToken   bool     `json:"save_token"`
 	Token       string   `json:"token,omitempty"`
@@ -356,6 +358,7 @@ func (c *Controller) SaveConfig(req ConfigUpdate) error {
 	next.Name = name
 	next.AllowDirs = dirs
 	next.AllowExec = req.AllowExec
+	next.ReadOnly = req.ReadOnly
 	next.AutoConnect = req.AutoConnect
 	next.SaveToken = req.SaveToken
 
@@ -473,7 +476,7 @@ func (c *Controller) SaveConfig(req ConfigUpdate) error {
 	c.runtimeCFToken = nextCFTok
 	c.appendEventLocked(UIEvent{
 		Kind:    "system",
-		Summary: fmt.Sprintf("配置已保存（%s · %d 个目录 · 执行权限:%v）", next.Name, len(next.AllowDirs), next.AllowExec),
+		Summary: fmt.Sprintf("配置已保存（%s · %d 个目录 · 只读:%v · 执行权限:%v）", next.Name, len(next.AllowDirs), next.ReadOnly, next.AllowExec && !next.ReadOnly),
 	})
 	c.notifyLocked()
 	c.mu.Unlock()
@@ -588,6 +591,7 @@ func (c *Controller) Connect() error {
 		Version:   c.version,
 		AllowDirs: prof.AllowDirs,
 		AllowExec: prof.AllowExec,
+		ReadOnly:  prof.ReadOnly,
 		NoPrompt:  true,
 		Log:       c.log,
 		OnEvent: func(ev agent.Event) {
@@ -997,6 +1001,7 @@ func (c *Controller) handleAgentEvent(gen uint64, ev agent.Event) {
 			Kind:       "operation",
 			Method:     ev.Method,
 			Summary:    ev.Summary,
+			Diff:       ev.Diff,
 			DurationMs: ev.DurationMs,
 			Error:      ev.Error,
 		})
@@ -1059,7 +1064,9 @@ func buildCLIPreview(p Profile) string {
 			parts = append(parts, "--allow-dir", "'"+d+"'")
 		}
 	}
-	if p.AllowExec {
+	if p.ReadOnly {
+		parts = append(parts, "--read-only")
+	} else if p.AllowExec {
 		parts = append(parts, "--allow-exec")
 	}
 	return strings.Join(parts, " ")

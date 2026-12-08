@@ -2,7 +2,8 @@
 
 const assert = require('assert');
 const D = require('../defaults.js');
-const { createOmniContentBridge, findMentionOption } = require('../bridge_content.js');
+const E = require('../content.js');
+const { createOmniContentBridge, findMentionOption, extractLiveThinkingProgress } = require('../bridge_content.js');
 const { createOmniBgBridge, mainWorldDispatchStep, buildWsEndpoint } = require('../bridge_bg.js');
 
 function makeSimpleElement(tag, props) {
@@ -1683,6 +1684,115 @@ function runTests(test) {
     assert.strictEqual(activeThinking, 'high', 'must open Carbon Thinking level submenu and select High (<div tabindex="0">)');
     assert.strictEqual(submittedPrompt, 'second-carbon-high');
     bgBridge.destroy();
+  });
+
+  test('v2.3.7: extracts live <spark-thinking-steps> progress_text, ignores .remy-plan-pill while matching Task plan confirm, and reopens closed conversation_url on continuation', async () => {
+    // 1. Live <spark-thinking-steps> extraction strips noise headers and returns latest clean step
+    const turn = makeSimpleElement('MODEL-RESPONSE');
+    const spark = makeSimpleElement('SPARK-THINKING-STEPS', {
+      innerText: 'Thinking\nexpand_more\n正在读取 internal/mcp/server.go\n正在执行 go test ./...',
+      textContent: 'Thinking\nexpand_more\n正在读取 internal/mcp/server.go\n正在执行 go test ./...'
+    });
+    turn.appendChild(spark);
+    turn.querySelectorAll = (sel) => (String(sel).includes('spark-thinking-steps') ? [spark] : []);
+    const mockWin = {
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' })
+    };
+    const prog = extractLiveThinkingProgress(turn, null, mockWin);
+    assert.strictEqual(prog, '正在执行 go test ./...', 'must extract latest clean step line from <spark-thinking-steps>');
+
+    // 2. .remy-plan-pill drawer toggle is excluded by isIgnoredAncestor, while Task-mode inline approval keywords match
+    const planDrawerPill = makeSimpleElement('DIV', { className: 'remy-plan-pill' });
+    const pillBtn = makeSimpleElement('BUTTON', { textContent: '确认', innerText: '确认' });
+    planDrawerPill.appendChild(pillBtn);
+    assert.strictEqual(E.isIgnoredAncestor(pillBtn), true, 'button inside .remy-plan-pill must be ignored');
+    assert.ok(
+      D.matchButtonLabel('确认计划', D.DEFAULT_SETTINGS.singleAllowKeywords, { mode: 'exact' }),
+      'Task-mode 确认计划 must match singleAllowKeywords'
+    );
+    assert.ok(
+      D.matchButtonLabel('Confirm plan', D.DEFAULT_SETTINGS.continueKeywords, { mode: 'exact' }),
+      'Task-mode Confirm plan must match continueKeywords'
+    );
+
+    // 3. Multi-turn continuation automatically re-opens closed conversation_url in background tab
+    const openedUrls = [];
+    const reopenedTab = {
+      id: 309,
+      windowId: 1,
+      url: 'https://gemini.google.com/app/75a0f3eecc702618',
+      title: 'Gemini',
+      active: false,
+      status: 'complete'
+    };
+    let liveTabs = [];
+    const mockChromeCont = {
+      runtime: { lastError: null },
+      storage: {
+        local: {
+          get(_k, cb) {
+            cb({ [D.STORAGE_KEY]: D.mergeSettings({ omniBridgeEnabled: true, omniToken: 'tok_v237' }) });
+          },
+          set(_p, cb) { if (cb) cb(); }
+        }
+      },
+      scripting: {
+        insertCSS(_o, cb) { if (cb) cb(); },
+        executeScript(_o, cb) { if (cb) cb([{ result: null }]); } // fallback to GMAH_OMNI_DISPATCH
+      },
+      tabs: {
+        query(_q, cb) { cb(liveTabs); },
+        get(_id, cb) { cb(reopenedTab); },
+        create(createProps, cb) {
+          openedUrls.push(createProps.url);
+          liveTabs = [reopenedTab];
+          cb(reopenedTab);
+        },
+        update(_id, _p, cb) { if (cb) cb(); },
+        sendMessage(_id, msg, cb) {
+          if (msg.type === 'GMAH_OMNI_TAB_PROBE') {
+            cb({
+              ok: true,
+              status: {
+                url: reopenedTab.url,
+                conversation_id: 'chat:75a0f3eecc702618',
+                busy: false,
+                has_draft: false
+              }
+            });
+            return;
+          }
+          if (msg.type === 'GMAH_OMNI_DISPATCH') {
+            cb({
+              accepted: true,
+              state: 'running',
+              conversation_id: 'chat:75a0f3eecc702618',
+              conversation_url: reopenedTab.url
+            });
+            return;
+          }
+          cb({ ok: true });
+        }
+      }
+    };
+    const bgCont = createOmniBgBridge({
+      chromeApi: mockChromeCont,
+      staggerMs: 0
+    });
+    const contRes = await bgCont.allocateAndDispatch({
+      task_id: 'gwt_cont_1',
+      tab_id: 999, // original tab 999 was closed!
+      conversation_url: 'https://gemini.google.com/app/75a0f3eecc702618',
+      prompt: '补充边界测试'
+    });
+    assert.strictEqual(contRes.accepted, true, `continuation dispatch failed: ${JSON.stringify(contRes)}`);
+    assert.strictEqual(contRes.tab_id, 309, 'must dispatch onto reopened conversation tab');
+    assert.deepStrictEqual(
+      openedUrls,
+      ['https://gemini.google.com/app/75a0f3eecc702618'],
+      'must reopen the exact conversation_url in background instead of blank /app'
+    );
+    bgCont.destroy();
   });
 }
 

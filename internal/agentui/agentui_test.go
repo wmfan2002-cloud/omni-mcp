@@ -237,3 +237,44 @@ func TestControllerOneClickPairingAndAutoConnect(t *testing.T) {
 		t.Fatalf("expected connected paired state for studio-laptop, got state=%q profile=%+v err=%q", finalSnap.State, finalSnap.Profile, finalSnap.LastError)
 	}
 }
+
+func TestMonitorCloudflareQuickTunnelLogAnti1033AndRateLimit(t *testing.T) {
+	// 1. Strips ANSI codes, ignores api.trycloudflare.com, captures real URL, and signals edgeReadyCh on registration.
+	sampleLog := strings.Join([]string{
+		"\x1b[36m2026-12-08T08:00:00Z\x1b[0m INF Requesting new quick Tunnel on https://api.trycloudflare.com ...",
+		"\x1b[32m2026-12-08T08:00:01Z\x1b[0m INF |  https://orchid-starlight-demo.trycloudflare.com  |",
+		"2026-12-08T08:00:02Z INF Registered tunnel connection connIndex=0 location=sjc07 protocol=quic",
+	}, "\n") + "\n"
+
+	urlCh, edgeReadyCh, rateLimitCh, _ := monitorCloudflareQuickTunnelLog(strings.NewReader(sampleLog))
+	select {
+	case gotURL := <-urlCh:
+		if gotURL != "https://orchid-starlight-demo.trycloudflare.com" {
+			t.Fatalf("expected real quick tunnel URL (not api.trycloudflare.com), got %q", gotURL)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for quick tunnel URL")
+	}
+	select {
+	case <-edgeReadyCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected edgeReadyCh to close after Registered tunnel connection log")
+	}
+	select {
+	case rl := <-rateLimitCh:
+		t.Fatalf("unexpected rate limit signal: %s", rl)
+	default:
+	}
+
+	// 2. Detects 429 / 1015 rate-limit errors immediately.
+	rlLog := "2026-12-08T08:01:00Z ERR failed to request quick Tunnel: 429 Too Many Requests (error code: 1015)\n"
+	_, _, rlCh2, _ := monitorCloudflareQuickTunnelLog(strings.NewReader(rlLog))
+	select {
+	case msg := <-rlCh2:
+		if !strings.Contains(msg, "429") {
+			t.Fatalf("expected 429 rate-limit message, got %q", msg)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected rateLimitCh signal on 429/1015 log")
+	}
+}

@@ -174,7 +174,7 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	go m.writeLoop(ctx, current)
 	m.recordDeviceSeen(info.Name, info.OS)
-	m.log.Info("Agent 已连接", "name", info.Name, "os", info.OS, "workdir", info.Workdir, "exec_enabled", info.AllowExec)
+	m.log.Info("Agent 已连接", "name", info.Name, "os", info.OS, "workdir", info.Workdir, "exec_enabled", info.AllowExec, "read_only", info.ReadOnly)
 
 	for {
 		_, payload, err := conn.Read(ctx)
@@ -220,7 +220,7 @@ func readHello(ctx context.Context, conn *websocket.Conn) (Info, error) {
 	if err := json.Unmarshal(payload, &incoming); err != nil {
 		return Info{}, fmt.Errorf("decode hello: %w", err)
 	}
-	info := Info{Name: incoming.Name, Version: incoming.Version, OS: incoming.OS, Shell: incoming.Shell, Workdir: incoming.Workdir, AllowExec: incoming.AllowExec}
+	info := Info{Name: incoming.Name, Version: incoming.Version, OS: incoming.OS, Shell: incoming.Shell, Workdir: incoming.Workdir, AllowExec: incoming.AllowExec && !incoming.ReadOnly, ReadOnly: incoming.ReadOnly}
 	if incoming.Type != "hello" {
 		return Info{}, fmt.Errorf("the first Agent message must be hello")
 	}

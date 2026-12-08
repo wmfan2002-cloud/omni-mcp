@@ -208,6 +208,10 @@ type Auth struct {
 	// 代价：serverInfo（名字、版本）与 instructions 文本对匿名访问可见。
 	// 工具清单不受影响 —— tools/list 与 tools/call 仍然要求 Bearer。
 	AllowUnauthenticatedInitialize bool `yaml:"allow_unauthenticated_initialize"`
+	// AllowOAuthGeminiWeb 为 false（默认）时，自动对网页端 OAuth 会话隐藏 gemini_web 子代理调度工具，
+	// 从协议层零配置杜绝网页版 Gemini Worker 递归调用自身；本地 CLI / IDE 静态 Bearer 会话始终可见。
+	// 如确需在网页端 OAuth 客户端（如 ChatGPT Web）直接调度 gemini_web，可显式设为 true。
+	AllowOAuthGeminiWeb bool `yaml:"allow_oauth_gemini_web,omitempty"`
 }
 
 type StaticToken struct {
@@ -468,6 +472,9 @@ func applyEnv(cfg *Config) {
 	}
 	if v := os.Getenv("OMNI_ALLOW_ANON_INITIALIZE"); v == "1" || v == "true" {
 		cfg.Auth.AllowUnauthenticatedInitialize = true
+	}
+	if v := os.Getenv("OMNI_ALLOW_OAUTH_GEMINI_WEB"); v == "1" || v == "true" {
+		cfg.Auth.AllowOAuthGeminiWeb = true
 	}
 }
 

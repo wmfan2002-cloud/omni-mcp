@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Omni-MCP Gemini Parallel Helper",
-  "version": "2.3.6",
-  "description": "Omni-MCP 配套 Gemini 网页端并行开发助手 v2.3.6：支持本地 Coding Agent 后台多标签页并行派单、Gemini 4 模式/模型/思考档位自动切换与 MCP 授权自动放行。",
+  "version": "2.3.7",
+  "description": "Omni-MCP 配套 Gemini 网页端并行开发助手 v2.3.7：支持本地 Coding Agent 后台多标签页并行派单、实时思考进度回传、会话无感续接、Gemini 4 模式/模型/思考档位自动切换与 MCP 授权自动放行。",
   "permissions": [
     "storage",
     "tabs",

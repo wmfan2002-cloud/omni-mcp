@@ -646,6 +646,7 @@ func (c *Controller) bootGatewayAsync(
 		Version:   c.version,
 		AllowDirs: prof.AllowDirs,
 		AllowExec: prof.AllowExec,
+		ReadOnly:  prof.ReadOnly,
 		NoPrompt:  true,
 		Log:       c.log,
 		OnEvent: func(ev agent.Event) {
@@ -734,6 +735,7 @@ func (c *Controller) handleGatewayAgentEvent(gen uint64, ev agent.Event) {
 		Kind:       "operation",
 		Method:     ev.Method,
 		Summary:    ev.Summary,
+		Diff:       ev.Diff,
 		DurationMs: ev.DurationMs,
 		Error:      ev.Error,
 	})

@@ -16,6 +16,7 @@ type Profile struct {
 	Name            string   `json:"name"`
 	AllowDirs       []string `json:"allow_dirs"`
 	AllowExec       bool     `json:"allow_exec"`
+	ReadOnly        bool     `json:"read_only,omitempty"`
 	AutoConnect     bool     `json:"auto_connect"`
 	SaveToken       bool     `json:"save_token"`
 	TokenSealed     string   `json:"token_sealed,omitempty"`
@@ -75,6 +76,7 @@ type PublicProfile struct {
 	Name        string   `json:"name"`
 	AllowDirs   []string `json:"allow_dirs"`
 	AllowExec   bool     `json:"allow_exec"`
+	ReadOnly    bool     `json:"read_only"`
 	AutoConnect bool     `json:"auto_connect"`
 	SaveToken   bool     `json:"save_token"`
 	HasToken    bool     `json:"has_token"`
@@ -110,6 +112,7 @@ func (p Profile) Public(hasRuntimeToken, hasRuntimeNgrok, hasRuntimeCF, hasRunti
 		Name:        p.Name,
 		AllowDirs:   dirs,
 		AllowExec:   p.AllowExec,
+		ReadOnly:    p.ReadOnly,
 		AutoConnect: p.AutoConnect,
 		SaveToken:   p.SaveToken,
 		HasToken:    hasRuntimeToken || hasSealed,

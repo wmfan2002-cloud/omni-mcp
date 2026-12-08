@@ -94,7 +94,7 @@ Add to `~/.cursor/mcp.json` (or `~/.gemini/settings.json`):
 Add `https://mcp.example.com/mcp` as a custom MCP connector (for example named `omni-mcp`) and complete the OAuth 2.1 login prompt.
 - **Gemini Web note**: Some Gemini Web builds send an unauthenticated `initialize` probe when validating custom connector URLs. Set `auth.allow_unauthenticated_initialize: true` in `config.yaml` if connector validation rejects `401` (`tools/list` and `tools/call` remain strictly authenticated).
 
-## Parallel Web Gemini 4 Bridge (`gemini_web` + Chrome Extension v2.3.6)
+## Parallel Web Gemini 4 Bridge (`gemini_web` + Chrome Extension v2.3.7)
 
 You do **not** manually paste prompts into Gemini Web. Once the companion extension (`OmniMCP-Gemini-Extension.zip` / `browser-extension/omni-gemini-helper`) is loaded in Chrome or Edge and paired to your Hub or Local Gateway, any MCP-connected agent (Claude Code, Codex, Cursor) dispatches parallel workers directly via the built-in `gemini_web` tool:
 
@@ -138,6 +138,8 @@ You do **not** manually paste prompts into Gemini Web. Once the companion extens
 - **Mode (`mode`)**: `"chat"` or `"task"` (automatically selects or opens a fresh `/app` landing tab when mode switching is requested).
 - **Model (`model`)**: `"Carbon"` (`"Pro"`), `"Neon"` (`"Thinking"`), `"Hydrogen"` (`"Fast"`), `"Auto"`, or compact composite strings such as `"Task/Carbon:High"`.
 - **Thinking Level (`thinking_level`)**: `"low"` | `"medium"` | `"high"` (opens the `Thinking level` flyout on models that expose it such as `4 Carbon`, and skips cleanly on lightweight models such as `4 Hydrogen`).
+- **Seamless Multi-Turn Continuation (`continue_task_id`)**: Pass `"continue_task_id": "<previous_task_id>"` to continue in the exact same Gemini conversation with a slim follow-up prompt (automatically re-opening the conversation URL in the background if the tab was closed).
+- **Zero-Config Anti-Recursion & Truthful `tool_changes`**: Using a single `/mcp` endpoint, `gemini_web` is automatically hidden from Web OAuth sessions so dispatched Gemini workers can never recursively spawn sub-tabs, while `wait` / `status` automatically attach live thinking step progress (`progress_text`) and ground-truth audited file/command mutations (`changed_files` & `tool_changes`).
 - **Background Execution & Draft Protection**: Never overwrites tabs containing unsent user text or attachments, triggers `@omni-mcp` Connected App mention chips, auto-clicks MCP write approval cards with 6-layer circuit breakers, and detects completion in hidden background tabs without stealing window focus.
 
 ## Desktop Apps & CLI Agents
@@ -153,7 +155,7 @@ You do **not** manually paste prompts into Gemini Web. Once the companion extens
   --allow-dir 'D:\Projects\App'
 ```
 
-Shell execution (`shell` / `shell_output` / `shell_kill`) is **off by default**. Pass `--allow-exec` only on standard non-admin accounts for trusted MCP clients; file tools (`read`, `apply_patch`, `glob`, `search`) are confined to `--allow-dir` via Go `os.Root`, and `git_inspect` provides read-only Git diffs/logs/commit reviews even when `--allow-exec` is disabled.
+Shell execution (`shell` / `shell_output` / `shell_kill`) is **off by default**. Pass `--read-only` (or toggle **Read-Only Safety Mode** in `omni-mcp Console`) for zero-mutation code review and bug triage, or `--allow-exec` on standard non-admin accounts when trusted build/test execution is needed. File tools (`read`, `apply_patch`, `glob`, `search`) are confined to `--allow-dir` via Go `os.Root`, `omni-mcp Console` displays expandable Unified Diffs on every file write, and `git_inspect` provides read-only Git diffs/logs/commit reviews even when `--allow-exec` is disabled.
 
 ## Build & Test
 
