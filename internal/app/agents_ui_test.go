@@ -25,7 +25,7 @@ func TestAgentsPortalLoginApproveAndRevoke(t *testing.T) {
 	}
 
 	// 1. Agent starts pairing without needing VPS SSH
-	startBody := []byte(`{"name":"mypc","os":"windows"}`)
+	startBody := []byte(`{"name":"office-pc","os":"windows"}`)
 	resp, err := http.Post(h.base+"/agent/pair/start", "application/json", bytes.NewReader(startBody))
 	if err != nil {
 		t.Fatal(err)
@@ -129,12 +129,12 @@ func TestAgentsPortalLoginApproveAndRevoke(t *testing.T) {
 	}
 	_ = json.NewDecoder(pollResp.Body).Decode(&pollRes)
 	_ = pollResp.Body.Close()
-	if pollRes.Status != "approved" || pollRes.Name != "mypc" || pollRes.Token == "" {
+	if pollRes.Status != "approved" || pollRes.Name != "office-pc" || pollRes.Token == "" {
 		t.Fatalf("unexpected poll result: %+v", pollRes)
 	}
 
 	// 8. Revoke device from portal
-	revReq, _ := http.NewRequest(http.MethodPost, h.base+"/agents/api/revoke", strings.NewReader(`{"name":"mypc"}`))
+	revReq, _ := http.NewRequest(http.MethodPost, h.base+"/agents/api/revoke", strings.NewReader(`{"name":"office-pc"}`))
 	revReq.Header.Set("Content-Type", "application/json")
 	revReq.Header.Set("X-Omni-CSRF", csrf)
 	revResp, err := client.Do(revReq)

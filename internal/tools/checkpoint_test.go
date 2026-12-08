@@ -13,7 +13,7 @@ func TestCheckpointSaveLoadListDeleteAndBudgetGate(t *testing.T) {
 	out, isErr := call(t, cp, map[string]any{
 		"action":     "save",
 		"key":        "auth-refactor",
-		"project":    "local:/home/wmxs/gemini-mcp/omni-mcp",
+		"project":    "local:/srv/projects/omni-mcp",
 		"goal":       "拆分 OAuth 令牌存储并保持现有 YAML 兼容",
 		"done":       "已完成 store.go 接口抽象并通过单测",
 		"decisions":  "遵循 AGENTS.md 不新增破坏性必填字段",

@@ -78,8 +78,8 @@ func TestServerNormalizesPrefixedToolAndGuidesHallucinatedTool(t *testing.T) {
 		dummyEchoHandler{name: "shell"},
 	)
 
-	// 1. 误带命名空间前缀（如 m2f:read / omni-mcp.read）应自动归一化执行
-	for _, prefixed := range []string{"m2f:read", "omni-mcp.read", "mcp/read"} {
+	// 1. 误带命名空间前缀（如 omni:read / omni-mcp.read）应自动归一化执行
+	for _, prefixed := range []string{"omni:read", "omni-mcp.read", "mcp/read"} {
 		resp := s.Dispatch(context.Background(), "sess", "2025-06-18", &Message{
 			JSONRPC: "2.0",
 			ID:      json.RawMessage("1"),

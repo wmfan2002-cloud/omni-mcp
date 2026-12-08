@@ -203,10 +203,10 @@ func TestControllerOneClickPairingAndAutoConnect(t *testing.T) {
 	ctrl.SetNoOpen(true)
 	defer ctrl.Close()
 
-	// Save with custom device name "mypc" and NO manual token -> Connect automatically enters pairing mode
+	// Save with custom device name "studio-laptop" and NO manual token -> Connect automatically enters pairing mode
 	if err := ctrl.SaveConfig(ConfigUpdate{
 		Hub:        hubSrv.URL,
-		Name:       "mypc",
+		Name:       "studio-laptop",
 		AllowDirs:  []string{t.TempDir()},
 		SaveToken:  true,
 		ConnectNow: true,
@@ -224,7 +224,7 @@ func TestControllerOneClickPairingAndAutoConnect(t *testing.T) {
 		t.Fatalf("ApprovePairing: %v", err)
 	}
 
-	// Controller polls, saves sealed token bound to "mypc", and auto-connects
+	// Controller polls, saves sealed token bound to "studio-laptop", and auto-connects
 	deadline := time.Now().Add(6 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctrl.Snapshot().State == "connected" {
@@ -233,7 +233,7 @@ func TestControllerOneClickPairingAndAutoConnect(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	finalSnap := ctrl.Snapshot()
-	if finalSnap.State != "connected" || !finalSnap.Profile.HasToken || finalSnap.Profile.PairedName != "mypc" {
-		t.Fatalf("expected connected paired state for mypc, got state=%q profile=%+v err=%q", finalSnap.State, finalSnap.Profile, finalSnap.LastError)
+	if finalSnap.State != "connected" || !finalSnap.Profile.HasToken || finalSnap.Profile.PairedName != "studio-laptop" {
+		t.Fatalf("expected connected paired state for studio-laptop, got state=%q profile=%+v err=%q", finalSnap.State, finalSnap.Profile, finalSnap.LastError)
 	}
 }

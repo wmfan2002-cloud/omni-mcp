@@ -57,7 +57,7 @@ func TestBrowserManagerDispatchParallelAndWait(t *testing.T) {
 	}
 	defer conn.CloseNow()
 
-	helloPayload := `{"type":"hello","name":"chrome-win","token":"secret-omni-token","version":"2.3.0","default_mcp_app":"m2f","max_parallel_tabs":3,"tabs":[{"tab_id":11,"url":"https://gemini.google.com/app","busy":false,"has_draft":false},{"tab_id":12,"url":"https://gemini.google.com/app","busy":false,"has_draft":false}]}`
+	helloPayload := `{"type":"hello","name":"chrome-win","token":"secret-omni-token","version":"2.3.6","default_mcp_app":"omni-gateway","max_parallel_tabs":3,"tabs":[{"tab_id":11,"url":"https://gemini.google.com/app","busy":false,"has_draft":false},{"tab_id":12,"url":"https://gemini.google.com/app","busy":false,"has_draft":false}]}`
 	if err := conn.Write(ctx, websocket.MessageText, []byte(helloPayload)); err != nil {
 		t.Fatalf("write hello: %v", err)
 	}
@@ -119,8 +119,8 @@ func TestBrowserManagerDispatchParallelAndWait(t *testing.T) {
 	if len(browsers) != 1 || browsers[0].Name != "chrome-win" || len(browsers[0].Tabs) != 2 {
 		t.Fatalf("unexpected browsers snapshot: %+v", browsers)
 	}
-	if online, detail := mgr.ProbeOnline("chrome-win"); !online || !strings.Contains(detail, "@m2f") {
-		t.Fatalf("expected ProbeOnline true with @m2f, got online=%v detail=%q", online, detail)
+	if online, detail := mgr.ProbeOnline("chrome-win"); !online || !strings.Contains(detail, "@omni-gateway") {
+		t.Fatalf("expected ProbeOnline true with @omni-gateway, got online=%v detail=%q", online, detail)
 	}
 
 	// 3. 并行派发 2 个子任务并统一 Wait
@@ -153,8 +153,8 @@ func TestBrowserManagerDispatchParallelAndWait(t *testing.T) {
 			t.Fatalf("unexpected completed task[%d]: %+v", i, snaps[i])
 		}
 	}
-	if !strings.Contains(snaps[0].ResponseText, "@m2f") {
-		t.Errorf("t1 should inherit browser default_mcp_app m2f, got %q", snaps[0].ResponseText)
+	if !strings.Contains(snaps[0].ResponseText, "@omni-gateway") {
+		t.Errorf("t1 should inherit browser default_mcp_app omni-gateway, got %q", snaps[0].ResponseText)
 	}
 	if !strings.Contains(snaps[1].ResponseText, "@omni-mcp") {
 		t.Errorf("t2 should use explicit mcp_app omni-mcp, got %q", snaps[1].ResponseText)

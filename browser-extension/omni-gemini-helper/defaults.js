@@ -82,10 +82,10 @@
 
     // Omni-MCP Local Coding Agent Parallel Bridge defaults
     omniBridgeEnabled: true,
-    omniHubUrl: 'https://mcp.wmxs.cloud',
+    omniHubUrl: '',
     omniBrowserName: 'chrome-gemini',
     omniToken: '',
-    omniDefaultMcpApp: 'm2f',
+    omniDefaultMcpApp: 'omni-mcp',
     omniDefaultMode: '',
     omniDefaultModel: '',
     omniDefaultThinkingLevel: '',
@@ -649,7 +649,7 @@
       toastStatsReset: '今日统计计数已清零',
       bgNotifStallTitle: 'Gemini 连接已超过 {mins} 分钟',
       bgNotifStallMsg: '检测到该对话连续连接/等待超过 {mins} 分钟仍无新进展，点击此处立即切回对应标签页检查。',
-      bgNotifTestTitle: 'KenEasy Gemini MCP 助手 · 桌面通知正常',
+      bgNotifTestTitle: 'Omni-MCP Gemini 助手 · 桌面通知正常',
       bgNotifTestMsg: '当 Gemini 连接或等待超时无进展时，系统将弹出此类提醒，点击即可切回对应标签页。',
       bgNotifBreakerTitle: 'Gemini 自动助手已触发安全熔断',
       bgNotifBreakerMsg: '{reason}。点击此处切回对应 Gemini 标签页查看。',
@@ -749,11 +749,11 @@
       omniBridgeOnline: '已连接 · {tabs} 页',
       lblOmniBridgeEnable: '启用本地 Agent 远程派单桥接（WebSocket）',
       lblOmniHubUrl: 'Omni-MCP Hub / 本机网关地址',
-      phOmniHubUrl: '例如 https://mcp.wmxs.cloud 或 http://127.0.0.1:8485',
+      phOmniHubUrl: '例如 https://mcp.example.com 或 http://127.0.0.1:8485',
       lblOmniBrowserName: '本浏览器实例标识名',
       phOmniBrowserName: '小写字母/数字/连字符，如 chrome-gemini',
       lblOmniDefaultMcp: '默认开头触发的 @MCP 应用名',
-      phOmniDefaultMcp: '例如 m2f 或 omni-mcp（无需填 @）',
+      phOmniDefaultMcp: '例如 omni-mcp（无需填 @）',
       lblOmniDefaultMode: '派单默认模式（Chat / Task）',
       optOmniModeKeep: '保持页面当前模式',
       optOmniModeChat: 'Chat（常规对话）',
@@ -959,7 +959,7 @@
       toastStatsReset: '今日統計計數已清零',
       bgNotifStallTitle: 'Gemini 連線已超過 {mins} 分鐘',
       bgNotifStallMsg: '偵測到該對話連續連線/等待超過 {mins} 分鐘仍無新進展，點擊此處立即切回對應分頁檢查。',
-      bgNotifTestTitle: 'KenEasy Gemini MCP 助手 · 桌面通知正常',
+      bgNotifTestTitle: 'Omni-MCP Gemini 助手 · 桌面通知正常',
       bgNotifTestMsg: '當 Gemini 連線或等待逾時無進展時，系統將彈出此類提醒，點擊即可切回對應分頁。',
       bgNotifBreakerTitle: 'Gemini 自動助手已觸發安全熔斷',
       bgNotifBreakerMsg: '{reason}。點擊此處切回對應 Gemini 分頁查看。',
@@ -1059,11 +1059,11 @@
       omniBridgeOnline: '已連線 · {tabs} 頁',
       lblOmniBridgeEnable: '啟用本機 Agent 遠端派單橋接（WebSocket）',
       lblOmniHubUrl: 'Omni-MCP Hub / 本機閘道位址',
-      phOmniHubUrl: '例如 https://mcp.wmxs.cloud 或 http://127.0.0.1:8485',
+      phOmniHubUrl: '例如 https://mcp.example.com 或 http://127.0.0.1:8485',
       lblOmniBrowserName: '本瀏覽器實例識別名',
       phOmniBrowserName: '小寫字母/數字/連字號，如 chrome-gemini',
       lblOmniDefaultMcp: '預設開頭觸發的 @MCP 應用名',
-      phOmniDefaultMcp: '例如 m2f 或 omni-mcp（無需填 @）',
+      phOmniDefaultMcp: '例如 omni-mcp（無需填 @）',
       lblOmniDefaultMode: '派單預設模式（Chat / Task）',
       optOmniModeKeep: '保持頁面目前模式',
       optOmniModeChat: 'Chat（一般對話）',
@@ -1269,7 +1269,7 @@
       toastStatsReset: 'Daily statistics cleared',
       bgNotifStallTitle: 'Gemini stalled for {mins}+ min',
       bgNotifStallMsg: 'No new progress for over {mins} minutes. Click here to jump straight to the Gemini tab.',
-      bgNotifTestTitle: 'KenEasy Gemini MCP Helper · Alert Ready',
+      bgNotifTestTitle: 'Omni-MCP Gemini Helper · Alert Ready',
       bgNotifTestMsg: 'You will receive alerts like this when a Gemini tool call or reply stalls. Click to focus tab.',
       bgNotifBreakerTitle: 'Gemini MCP Helper Circuit Breaker Tripped',
       bgNotifBreakerMsg: '{reason}. Click here to jump back to the Gemini tab.',
@@ -1369,11 +1369,11 @@
       omniBridgeOnline: 'Connected · {tabs} tabs',
       lblOmniBridgeEnable: 'Enable Local Agent Task Dispatch Bridge (WebSocket)',
       lblOmniHubUrl: 'Omni-MCP Hub / Local Gateway URL',
-      phOmniHubUrl: 'e.g. https://mcp.wmxs.cloud or http://127.0.0.1:8485',
+      phOmniHubUrl: 'e.g. https://mcp.example.com or http://127.0.0.1:8485',
       lblOmniBrowserName: 'Browser Instance Name',
       phOmniBrowserName: 'lowercase letters/digits/hyphens, e.g. chrome-gemini',
       lblOmniDefaultMcp: 'Default @MCP App Mention Name',
-      phOmniDefaultMcp: 'e.g. m2f or omni-mcp (without @)',
+      phOmniDefaultMcp: 'e.g. omni-mcp (without @)',
       lblOmniDefaultMode: 'Default Dispatch Mode (Chat / Task)',
       optOmniModeKeep: 'Keep Current Page Mode',
       optOmniModeChat: 'Chat Mode',
@@ -1579,7 +1579,7 @@
       toastStatsReset: '本日の統計をリセットしました',
       bgNotifStallTitle: 'Geminiの接続が{mins}分以上停滞しています',
       bgNotifStallMsg: '{mins}分以上新しい出力がありません。クリックして該当のGeminiタブへ移動します。',
-      bgNotifTestTitle: 'KenEasy Gemini MCP ヘルパー · 通知テスト',
+      bgNotifTestTitle: 'Omni-MCP Gemini ヘルパー · 通知テスト',
       bgNotifTestMsg: '応答がタイムアウトした際にこのような通知が表示されます。クリックでタブへ移動します。',
       bgNotifBreakerTitle: 'Gemini MCP ヘルパーが安全遮断しました',
       bgNotifBreakerMsg: '{reason}。クリックして該当のGeminiタブを確認します。',
@@ -1679,11 +1679,11 @@
       omniBridgeOnline: '接続済 · {tabs} タブ',
       lblOmniBridgeEnable: 'ローカルAgentタスク配信ブリッジを有効化（WebSocket）',
       lblOmniHubUrl: 'Omni-MCP Hub / ローカルゲートウェイ URL',
-      phOmniHubUrl: '例: https://mcp.wmxs.cloud または http://127.0.0.1:8485',
+      phOmniHubUrl: '例: https://mcp.example.com または http://127.0.0.1:8485',
       lblOmniBrowserName: 'ブラウザ識別名',
       phOmniBrowserName: '小文字英数字とハイフン（例: chrome-gemini）',
       lblOmniDefaultMcp: '既定の @MCP アプリ名',
-      phOmniDefaultMcp: '例: m2f または omni-mcp（@不要）',
+      phOmniDefaultMcp: '例: omni-mcp（@不要）',
       lblOmniDefaultMode: '配信時の既定モード（Chat / Task）',
       optOmniModeKeep: '現在のページモードを維持',
       optOmniModeChat: 'Chat（通常チャット）',
@@ -1994,19 +1994,20 @@
   }
 
   function sanitizeHubUrl(raw, fallback) {
-    if (typeof raw !== 'string') return fallback || DEFAULT_SETTINGS.omniHubUrl;
+    const fb = typeof fallback === 'string' ? fallback : DEFAULT_SETTINGS.omniHubUrl;
+    if (typeof raw !== 'string') return fb;
     const trimmed = raw.replace(/[\r\n\0]/g, '').trim().replace(/\/+$/, '');
-    if (!trimmed) return fallback || DEFAULT_SETTINGS.omniHubUrl;
+    if (!trimmed) return fb;
     const withScheme = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
     try {
       const u = new URL(withScheme);
       if (u.protocol !== 'http:' && u.protocol !== 'https:') {
-        return fallback || DEFAULT_SETTINGS.omniHubUrl;
+        return fb;
       }
       const cleanPath = u.pathname.replace(/\/mcp\/?$/i, '').replace(/\/+$/, '');
       return `${u.origin}${cleanPath}`;
     } catch (_) {
-      return fallback || DEFAULT_SETTINGS.omniHubUrl;
+      return fb;
     }
   }
 

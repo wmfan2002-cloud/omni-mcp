@@ -1058,20 +1058,24 @@ var landingTmpl = template.Must(template.New("landing").Parse(`<!doctype html>
             <span class="wb-tab-title">01. 网页端 AI 连接器</span>
             <span class="wb-tab-sub">Claude · ChatGPT · Gemini 网页版</span>
           </button>
+          <button type="button" class="wb-tab" role="tab" data-snippet="cli_agents">
+            <span class="wb-tab-title">02. Claude Code / Codex</span>
+            <span class="wb-tab-sub">终端 Coding Agent 一行命令挂载</span>
+          </button>
           <button type="button" class="wb-tab" role="tab" data-snippet="ide">
-            <span class="wb-tab-title">02. 本地 IDE (mcp.json)</span>
+            <span class="wb-tab-title">03. 本地 IDE (mcp.json)</span>
             <span class="wb-tab-sub">Cursor · Windsurf · Claude Desktop</span>
           </button>
           <button type="button" class="wb-tab" role="tab" data-snippet="agent">
-            <span class="wb-tab-title">03. 接入个人电脑节点</span>
+            <span class="wb-tab-title">04. 接入个人电脑节点</span>
             <span class="wb-tab-sub">Windows · macOS · Linux Agent</span>
           </button>
           <button type="button" class="wb-tab" role="tab" data-snippet="curl">
-            <span class="wb-tab-title">04. 静态密钥命令行调用</span>
+            <span class="wb-tab-title">05. 静态密钥命令行调用</span>
             <span class="wb-tab-sub">Streamable HTTP JSON-RPC 调试</span>
           </button>
           <button type="button" class="wb-tab" role="tab" data-snippet="probe">
-            <span class="wb-tab-title">05. 健康检查与 OAuth 发现</span>
+            <span class="wb-tab-title">06. 健康检查与 OAuth 发现</span>
             <span class="wb-tab-sub">/healthz 与 .well-known 自检</span>
           </button>
         </div>
@@ -1223,7 +1227,25 @@ var landingTmpl = template.Must(template.New("landing").Parse(`<!doctype html>
             "Token Endpoint: " + BASE_URL + "/oauth/token",
             "",
             "# 3. 使用 Hub 管理员账号核验一次后，即可在对话中直接指定节点：",
-            "\"请先调用 servers 查看我在线的设备，然后读取 mygw 上的项目结构\""
+            "\"请先调用 servers 查看我在线的设备，然后读取 office-pc 上的项目结构\""
+          ].join("\n")
+        },
+        cli_agents: {
+          title: "Claude Code 与 OpenAI Codex CLI 接入示例",
+          foot: "支持静态 Bearer 令牌或本机独立网关 (http://127.0.0.1:8485/mcp)；配对 Chrome 插件后可直接调 gemini_web 并行派单。",
+          code: [
+            "# A. Claude Code 一行命令添加 Streamable HTTP MCP：",
+            "claude mcp add --transport http omni-mcp " + MCP_URL + " \\",
+            "  --header \"Authorization: Bearer <YOUR_STATIC_TOKEN>\"",
+            "",
+            "# B. OpenAI Codex CLI 一行命令添加（读取环境变量中的 Bearer 令牌）：",
+            "export OMNI_MCP_TOKEN=\"<YOUR_STATIC_TOKEN>\"",
+            "codex mcp add omni-mcp --url " + MCP_URL + " --bearer-token-env-var OMNI_MCP_TOKEN",
+            "",
+            "# 或直接写入 ~/.codex/config.toml：",
+            "[mcp_servers.omni_mcp]",
+            "url = \"" + MCP_URL + "\"",
+            "bearer_token_env_var = \"OMNI_MCP_TOKEN\""
           ].join("\n")
         },
         ide: {

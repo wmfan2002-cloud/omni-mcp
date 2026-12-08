@@ -20,6 +20,7 @@ server:
     - "https://chatgpt.com"
     - "https://chat.openai.com"
     - "https://claude.ai"
+    - "https://gemini.google.com"
 
   session_ttl: 2h
   # 部分客户端不回传 Mcp-Session-Id，默认宽松处理；确定客户端规范可以打开。
@@ -40,7 +41,7 @@ auth:
   # 登录账号。password_hash 填写已生成的 bcrypt 密码哈希。
   # 这个口令等价于服务器 shell 权限，别用弱密码。
   users:
-    - username: "noir017"
+    - username: "admin"
       password_hash: "$2a$12$替换成 hash-password 的输出"
 
   # ChatGPT 添加连接器时靠动态注册自助接入（RFC 7591），关掉就得手工预置客户端。
@@ -67,13 +68,13 @@ auth:
   static_tokens: []
   #  - name: "curl-debug"
   #    token: "……"
-  #    allowed_targets: ["uniagent"]
+  #    allowed_targets: ["web-node"]
 
   # 可选：按 OAuth client_id 或 client_name 限制客户端可访问的 target 白名单。
   # 留空表示不限制；配置后 tools/list、servers 与工具调用均只暴露并放行白名单机器。
   client_policies: []
   #  - client_name: "gemini-web-task"
-  #    allowed_targets: ["uniagent"]
+  #    allowed_targets: ["web-node"]
 
 tools:
   # 想下线某些工具就填名字，例如 ["write"] 只保留 apply_patch 改文件。
@@ -214,7 +215,7 @@ policy:
 
   # 可选：按 target 机器名追加的敏感路径黑名单。
   target_deny_paths: {}
-  #  uniagent:
+  #  web-node:
   #    - "~/.ant-browser/cookies/**"
 
   # 按 id 关掉内置 shell 规则（用 `omni-mcp check-policy` 看 id）。

@@ -7,7 +7,7 @@
 
   const STORAGE_KEY = (D && D.STORAGE_KEY) || 'gmah_settings_v1';
   const PAIRING_STORAGE_KEY = 'gmah_omni_pairing_v1';
-  const EXTENSION_VERSION = '2.3.5';
+  const EXTENSION_VERSION = '2.3.6';
   const WS_HEARTBEAT_MS = 18000;
   const ACTIVE_TASK_WATCHDOG_MS = 1400;
   const DISPATCH_STAGGER_MS = 650;
@@ -1452,10 +1452,10 @@
 
     let settings = D ? D.mergeSettings(null) : {
       omniBridgeEnabled: true,
-      omniHubUrl: 'https://mcp.wmxs.cloud',
+      omniHubUrl: '',
       omniBrowserName: 'chrome-gemini',
       omniToken: '',
-      omniDefaultMcpApp: 'm2f',
+      omniDefaultMcpApp: 'omni-mcp',
       omniMaxParallelTabs: 3,
       omniAutoOpenTabs: true
     };
@@ -2144,7 +2144,7 @@
           platform: detectPlatformTag(),
           token: settings.omniToken || '',
           version: EXTENSION_VERSION,
-          default_mcp_app: settings.omniDefaultMcpApp || 'm2f',
+          default_mcp_app: settings.omniDefaultMcpApp || 'omni-mcp',
           max_parallel_tabs: settings.omniMaxParallelTabs || 3,
           tabs: Array.from(tabCache.values())
         });

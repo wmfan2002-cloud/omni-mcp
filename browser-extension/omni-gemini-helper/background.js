@@ -1141,7 +1141,7 @@
           {
             type: 'basic',
             iconUrl,
-            title: trBg('bgNotifTestTitle', null, 'KenEasy Gemini MCP 助手 · 桌面通知正常'),
+            title: trBg('bgNotifTestTitle', null, 'Omni-MCP Gemini 助手 · 桌面通知正常'),
             message: trBg(
               'bgNotifTestMsg',
               null,

@@ -327,7 +327,7 @@ func asRPCError(err error, out **RPCError) bool {
 	return false
 }
 
-// resolveToolHandler 先精确查找已注册工具；未命中时尝试剥离模型误加的命名空间前缀（如 m2f:read、omni-mcp.search）。
+// resolveToolHandler 先精确查找已注册工具；未命中时尝试剥离模型误加的命名空间前缀（如 omni:read、omni-mcp.search）。
 func (s *Server) resolveToolHandler(rawName string) (string, Handler, bool) {
 	name := strings.TrimSpace(rawName)
 	s.mu.RLock()

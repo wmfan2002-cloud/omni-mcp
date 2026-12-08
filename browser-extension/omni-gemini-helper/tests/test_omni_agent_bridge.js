@@ -86,14 +86,16 @@ function makeSimpleElement(tag, props) {
 
 function runTests(test) {
   test('omni defaults: sanitizes Hub URL, browser name, @MCP app name, and builds /agent/ws?role=browser endpoint', () => {
-    assert.strictEqual(D.sanitizeHubUrl('https://mcp.wmxs.cloud/mcp/'), 'https://mcp.wmxs.cloud');
+    assert.strictEqual(D.DEFAULT_SETTINGS.omniHubUrl, '');
+    assert.strictEqual(D.DEFAULT_SETTINGS.omniDefaultMcpApp, 'omni-mcp');
+    assert.strictEqual(D.sanitizeHubUrl('https://mcp.example.com/mcp/'), 'https://mcp.example.com');
     assert.strictEqual(D.sanitizeHubUrl('http://127.0.0.1:8485/'), 'http://127.0.0.1:8485');
     assert.strictEqual(D.sanitizeBrowserName('Local'), 'chrome-gemini');
     assert.strictEqual(D.sanitizeBrowserName('My_Office PC!'), 'my-office-pc');
-    assert.strictEqual(D.sanitizeMcpAppName('@@m2f '), 'm2f');
+    assert.strictEqual(D.sanitizeMcpAppName('@@omni-mcp '), 'omni-mcp');
     assert.strictEqual(
-      buildWsEndpoint('https://mcp.wmxs.cloud/mcp'),
-      'wss://mcp.wmxs.cloud/agent/ws?role=browser'
+      buildWsEndpoint('https://mcp.example.com/mcp'),
+      'wss://mcp.example.com/agent/ws?role=browser'
     );
     assert.strictEqual(
       buildWsEndpoint('http://127.0.0.1:8485'),
@@ -101,12 +103,12 @@ function runTests(test) {
     );
 
     const merged = D.mergeSettings({
-      omniHubUrl: 'mcp.wmxs.cloud/mcp',
+      omniHubUrl: 'mcp.example.com/mcp',
       omniBrowserName: '99-win',
       omniDefaultMcpApp: '@omni-mcp',
       omniMaxParallelTabs: 99
     });
-    assert.strictEqual(merged.omniHubUrl, 'https://mcp.wmxs.cloud');
+    assert.strictEqual(merged.omniHubUrl, 'https://mcp.example.com');
     assert.strictEqual(merged.omniBrowserName, 'chrome-99-win');
     assert.strictEqual(merged.omniDefaultMcpApp, 'omni-mcp');
     assert.strictEqual(merged.omniMaxParallelTabs, 8);
@@ -144,7 +146,7 @@ function runTests(test) {
     assert.ok(res.error.includes('草稿'), `expected draft protection error, got: ${res.error}`);
   });
 
-  test('content bridge: triggers @m2f autocomplete chip, preserves chip on prompt append, and completes after 【任务完成】', async () => {
+  test('content bridge: triggers @omni-mcp autocomplete chip, preserves chip on prompt append, and completes after 【任务完成】', async () => {
     const sentBgMessages = [];
     let currentNow = 10000;
     let overlayVisible = false;
@@ -153,17 +155,17 @@ function runTests(test) {
     const assistantTurns = [];
 
     const mentionItem = makeSimpleElement('MAT-OPTION', {
-      innerText: '@m2f',
-      textContent: '@m2f',
+      innerText: '@omni-mcp',
+      textContent: '@omni-mcp',
       attrs: { role: 'option' },
       onclick() {
         chipInserted = true;
         overlayVisible = false;
         editor.children.length = 0;
-        const chipNode = makeSimpleElement('SPAN', { className: 'connected-app-chip', textContent: '@m2f' });
+        const chipNode = makeSimpleElement('SPAN', { className: 'connected-app-chip', textContent: '@omni-mcp' });
         editor.appendChild(chipNode);
-        editor.textContent = '@m2f';
-        editor.innerText = '@m2f';
+        editor.textContent = '@omni-mcp';
+        editor.innerText = '@omni-mcp';
       }
     });
 
@@ -179,7 +181,7 @@ function runTests(test) {
       className: 'ql-editor textarea new-input-ui',
       attrs: { contenteditable: 'true', role: 'textbox' },
       oninput() {
-        if (String(editor.textContent || '').startsWith('@m2f') && !chipInserted) {
+        if (String(editor.textContent || '').startsWith('@omni-mcp') && !chipInserted) {
           overlayVisible = true;
         }
       }
@@ -214,7 +216,7 @@ function runTests(test) {
         if (cmd === 'insertText') {
           editor.textContent = (editor.textContent || '') + val;
           editor.innerText = editor.textContent;
-          if (val === '@m2f') overlayVisible = true;
+          if (val === '@omni-mcp') overlayVisible = true;
           return true;
         }
         return false;
@@ -266,16 +268,16 @@ function runTests(test) {
 
     const dispRes = await bridge.dispatchTask({
       task_id: 'gwt_parallel_01',
-      mcp_app: 'm2f',
+      mcp_app: 'omni-mcp',
       use_mention: true,
       prompt: '重构 auth 模块并写入检查点'
     });
 
     assert.strictEqual(dispRes.accepted, true, `dispatch failed: ${JSON.stringify(dispRes)}`);
-    assert.strictEqual(dispRes.mention_chip_selected, true, 'must select @m2f Connected App chip');
+    assert.strictEqual(dispRes.mention_chip_selected, true, 'must select @omni-mcp Connected App chip');
     assert.strictEqual(sendClicked, true, 'must click Send button');
     assert.strictEqual(editor.children.length >= 1, true, 'must preserve chip child node when appending prompt');
-    assert.ok(editor.textContent.includes('重构 auth 模块'), 'prompt body must be appended after @m2f chip');
+    assert.ok(editor.textContent.includes('重构 auth 模块'), 'prompt body must be appended after @omni-mcp chip');
 
     // Simulate KenEasy auto-clicking 2 MCP "Always Allow" confirmations while tool executes
     mockEngine.stats.allowCount = 3;
@@ -286,8 +288,8 @@ function runTests(test) {
     stopVisible = false;
     assistantTurns.push(
       makeSimpleElement('MODEL-RESPONSE', {
-        innerText: '已通过 m2f 完成重构并通过单测。\n【任务完成】',
-        textContent: '已通过 m2f 完成重构并通过单测。\n【任务完成】'
+        innerText: '已通过 omni-mcp 完成重构并通过单测。\n【任务完成】',
+        textContent: '已通过 omni-mcp 完成重构并通过单测。\n【任务完成】'
       })
     );
     currentNow += 500;
@@ -334,9 +336,9 @@ function runTests(test) {
     const storageData = {
       [D.STORAGE_KEY]: D.mergeSettings({
         omniBridgeEnabled: true,
-        omniHubUrl: 'https://mcp.wmxs.cloud',
-        omniBrowserName: 'mypc-chrome',
-        omniDefaultMcpApp: 'm2f',
+        omniHubUrl: 'https://mcp.example.com',
+        omniBrowserName: 'office-chrome',
+        omniDefaultMcpApp: 'omni-gateway',
         omniMaxParallelTabs: 3,
         omniAutoOpenTabs: true,
         omniToken: ''
@@ -456,7 +458,7 @@ function runTests(test) {
           json: async () => ({
             code: 'ABCD-2345',
             poll_token: 'ptok_123',
-            approve_url: 'https://mcp.wmxs.cloud/agents?code=ABCD-2345'
+            approve_url: 'https://mcp.example.com/agents?code=ABCD-2345'
           })
         };
       }
@@ -466,7 +468,7 @@ function runTests(test) {
           status: 200,
           json: async () => ({
             status: 'approved',
-            name: 'mypc-chrome',
+            name: 'office-chrome',
             token: 'paired_secret_token_999'
           })
         };
@@ -483,20 +485,20 @@ function runTests(test) {
     });
 
     // 1. Initiate 1-click pairing -> opens /agents?code=ABCD-2345 -> poll approves -> connects WS
-    const pairStart = await bgBridge.startPairing('https://mcp.wmxs.cloud', 'mypc-chrome');
+    const pairStart = await bgBridge.startPairing('https://mcp.example.com', 'office-chrome');
     assert.strictEqual(pairStart.code, 'ABCD-2345');
-    assert.ok(createdUrls.some((c) => c.url === 'https://mcp.wmxs.cloud/agents?code=ABCD-2345' && c.active === true));
+    assert.ok(createdUrls.some((c) => c.url === 'https://mcp.example.com/agents?code=ABCD-2345' && c.active === true));
 
     await pollCallbacks[0](); // Trigger pairing poll -> approved -> connect(true)
     assert.strictEqual(sockets.length, 1);
-    assert.strictEqual(sockets[0].url, 'wss://mcp.wmxs.cloud/agent/ws?role=browser');
+    assert.strictEqual(sockets[0].url, 'wss://mcp.example.com/agent/ws?role=browser');
 
     await sockets[0].openServer();
     await new Promise((r) => setImmediate(r));
     const hello = sockets[0].sent.find((m) => m.type === 'hello');
     assert.ok(hello, 'must send hello frame on WS open');
     assert.strictEqual(hello.token, 'paired_secret_token_999');
-    assert.strictEqual(hello.name, 'mypc-chrome');
+    assert.strictEqual(hello.name, 'office-chrome');
 
     // Buffer a task completion while WS is not yet ready, then verify ready flushes it
     bgBridge.handleRuntimeMessage(
@@ -509,7 +511,7 @@ function runTests(test) {
       { tab: { id: 11 } },
       () => {}
     );
-    sockets[0].receiveServer({ type: 'ready', name: 'mypc-chrome' });
+    sockets[0].receiveServer({ type: 'ready', name: 'office-chrome' });
     assert.strictEqual(bgBridge.getBridgeStatus().connected, true);
     assert.ok(
       sockets[0].sent.some((m) => m.type === 'task_update' && m.task_id === 'gwt_buffered'),
@@ -549,7 +551,7 @@ function runTests(test) {
 
     const tab11 = openTabs.find((t) => t.id === 11);
     const tabB = openTabs.find((t) => t.id === respB.result.tab_id);
-    assert.strictEqual(tab11.dispatchedParams.mcp_app, 'm2f', 'Task A inherits default @m2f');
+    assert.strictEqual(tab11.dispatchedParams.mcp_app, 'omni-gateway', 'Task A inherits default @omni-gateway');
     assert.strictEqual(tabB.dispatchedParams.mcp_app, 'omni-mcp', 'Task B uses explicit @omni-mcp');
 
     bgBridge.destroy();
@@ -646,7 +648,7 @@ function runTests(test) {
           json: async () => ({
             code: 'SJ3C-AET3',
             poll_token: 'poll_secret_v231',
-            approve_url: 'https://mcp.wmxs.cloud/agents?code=SJ3C-AET3',
+            approve_url: 'https://mcp.example.com/agents?code=SJ3C-AET3',
             expires_in: 600
           })
         };
@@ -657,8 +659,8 @@ function runTests(test) {
           status: 200,
           json: async () =>
             approved
-              ? { status: 'approved', name: 'mypc-chrome', token: 'tok_after_sw_restart' }
-              : { status: 'pending', name: 'mypc-chrome' }
+              ? { status: 'approved', name: 'office-chrome', token: 'tok_after_sw_restart' }
+              : { status: 'pending', name: 'office-chrome' }
         };
       }
       throw new Error('unexpected url: ' + url);
@@ -674,7 +676,7 @@ function runTests(test) {
         `First install must generate unique per-PC browser name, got: ${sw1.getBridgeStatus().browser_name}`
       );
 
-      const started = await sw1.startPairing('https://mcp.wmxs.cloud', 'mypc-chrome');
+      const started = await sw1.startPairing('https://mcp.example.com', 'office-chrome');
       assert.strictEqual(started.code, 'SJ3C-AET3');
       assert.ok(storageData.gmah_omni_pairing_v1, 'pairing session must be persisted in chrome.storage.local');
 
@@ -973,7 +975,7 @@ function runTests(test) {
     const finishedToolCard = makeSimpleElement('DIV', {
       className: 'mcp-tool-call',
       attrs: { 'data-test-id': 'mcp-tool-call-card' },
-      textContent: 'Ran m2f:servers'
+      textContent: 'Ran omni-mcp:servers'
     });
     const finishedThinkingHeader = makeSimpleElement('BUTTON', {
       attrs: { 'data-test-id': 'thinking-header-toggle' },

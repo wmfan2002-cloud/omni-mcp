@@ -20,7 +20,7 @@ func TestPairingLifecycleAndRevocation(t *testing.T) {
 		t.Fatal("Manager should be enabled when dynamic pairing store is attached")
 	}
 
-	startRes, err := mgr.StartPairing("mypc", "windows", "127.0.0.1", "https://mcp.example.com")
+	startRes, err := mgr.StartPairing("office-pc", "windows", "127.0.0.1", "https://mcp.example.com")
 	if err != nil {
 		t.Fatalf("StartPairing: %v", err)
 	}
@@ -43,7 +43,7 @@ func TestPairingLifecycleAndRevocation(t *testing.T) {
 
 	// Poll receives plaintext token once
 	approved := mgr.PollPairing(startRes.Code, startRes.PollToken)
-	if approved.Status != "approved" || approved.Token == "" || approved.Name != "mypc" {
+	if approved.Status != "approved" || approved.Token == "" || approved.Name != "office-pc" {
 		t.Fatalf("expected approved with token, got %+v", approved)
 	}
 	// Second poll must NOT leak token again
@@ -58,7 +58,7 @@ func TestPairingLifecycleAndRevocation(t *testing.T) {
 	client, err := NewClient(ClientOptions{
 		Hub:       srv.URL,
 		Token:     approved.Token,
-		Name:      "mypc",
+		Name:      "office-pc",
 		Version:   "v0.2.0-test",
 		AllowDirs: []string{t.TempDir()},
 		NoPrompt:  true,
@@ -75,7 +75,7 @@ func TestPairingLifecycleAndRevocation(t *testing.T) {
 
 	isOnline := func() bool {
 		for _, d := range mgr.ListDevices() {
-			if d.Name == "mypc" && d.Online {
+			if d.Name == "office-pc" && d.Online {
 				return true
 			}
 		}
@@ -99,19 +99,19 @@ func TestPairingLifecycleAndRevocation(t *testing.T) {
 		t.Fatalf("reloaded AttachStore: %v", err)
 	}
 	devs := reloaded.ListDevices()
-	if len(devs) != 1 || devs[0].Name != "mypc" || devs[0].Source != "hub" {
+	if len(devs) != 1 || devs[0].Name != "office-pc" || devs[0].Source != "hub" {
 		t.Fatalf("unexpected reloaded devices: %+v", devs)
 	}
 
 	// Revoke disconnects active device and removes persistence
-	if err := mgr.RevokeDevice("mypc"); err != nil {
+	if err := mgr.RevokeDevice("office-pc"); err != nil {
 		t.Fatalf("RevokeDevice: %v", err)
 	}
 	cancel()
 
 	req := httptest.NewRequest(http.MethodGet, srv.URL+"/agent/ws", nil)
 	req.Header.Set("Authorization", "Bearer "+approved.Token)
-	req.Header.Set("X-Omni-Agent-Name", "mypc")
+	req.Header.Set("X-Omni-Agent-Name", "office-pc")
 	rec := httptest.NewRecorder()
 	mgr.ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable && rec.Code != http.StatusUnauthorized {
@@ -125,9 +125,9 @@ func TestPairingRejectAndReservedName(t *testing.T) {
 	if err := mgr.AttachStore(t.TempDir()); err != nil {
 		t.Fatal(err)
 	}
-	mgr.ReserveNames([]string{"srv2"})
+	mgr.ReserveNames([]string{"prod-linux"})
 
-	if _, err := mgr.StartPairing("srv2", "linux", "127.0.0.1", "https://mcp.example.com"); err == nil {
+	if _, err := mgr.StartPairing("prod-linux", "linux", "127.0.0.1", "https://mcp.example.com"); err == nil {
 		t.Fatal("expected reserved SSH host name to be rejected")
 	}
 	if _, err := mgr.StartPairing("local", "linux", "127.0.0.1", "https://mcp.example.com"); err == nil {

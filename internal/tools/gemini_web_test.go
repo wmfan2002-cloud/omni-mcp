@@ -43,7 +43,7 @@ func TestGeminiWebToolParallelDispatchStatusWaitCancel(t *testing.T) {
 	}
 	defer conn.CloseNow()
 
-	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello","name":"mypc-chrome","default_mcp_app":"m2f","max_parallel_tabs":4,"tabs":[{"tab_id":21,"url":"https://gemini.google.com/app","busy":false,"has_draft":false}]}`))
+	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello","name":"office-chrome","default_mcp_app":"omni-mcp","max_parallel_tabs":4,"tabs":[{"tab_id":21,"url":"https://gemini.google.com/app","busy":false,"has_draft":false}]}`))
 	_, _, _ = conn.Read(ctx) // ready
 
 	go func() {
