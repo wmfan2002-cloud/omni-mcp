@@ -539,13 +539,13 @@
 
     let bestChat = null;
     let bestTask = null;
-    // Prefer a sibling/peer pair sharing a nearby common group container (within 3 levels)
+    // Prefer a sibling/peer pair sharing a nearby common group container (within 7 levels) or horizontal alignment
     for (let i = 0; i < chatCandidates.length && !bestChat; i++) {
       const c = chatCandidates[i];
       for (let j = 0; j < taskCandidates.length; j++) {
         const t = taskCandidates[j];
         let anc = c.parentElement;
-        for (let depth = 0; anc && depth < 3; depth++, anc = anc.parentElement) {
+        for (let depth = 0; anc && depth < 7; depth++, anc = anc.parentElement) {
           const tg = (anc.tagName || '').toUpperCase();
           if (tg === 'BODY' || tg === 'MAIN') break;
           if (typeof anc.contains === 'function' && anc.contains(t)) {
@@ -748,7 +748,15 @@
       }
       const clickFn = (E && E.defaultClickElement) || ((node) => node && node.click && node.click());
       clickFn(el, win, attempt || 1);
-      await requestMainWorldClickAsync(el, kind || 'generic', attempt || 2);
+      // Avoid double-toggling menus/mode pills when Isolated-World click already opened or selected them
+      if (kind === 'model_trigger') {
+        if (collectOpenMenuItems().length > 0) return;
+      } else if (kind === 'hover_and_click') {
+        return;
+      }
+      if (E && E.isBackgroundOrUnfocused && E.isBackgroundOrUnfocused(doc, win)) {
+        await requestMainWorldClickAsync(el, kind || 'generic', attempt || 2);
+      }
     }
 
     async function fillEditorAsync(el, text, mode) {
@@ -1239,6 +1247,57 @@
         return { accepted: false, error: '缺少 task_id 或 prompt' };
       }
 
+      // Fast-path handoff when Service Worker's unthrottled MAIN-world orchestrator already switched
+      // mode/model/thinking, typed @mcp_app + prompt, clicked ↑ Send, and confirmed submission!
+      if (params && params.already_submitted_in_main_world) {
+        const engFast = getEngine();
+        if (engFast) {
+          engFast.taskContinueCount = 0;
+          engFast.stallRecoveryCount = 0;
+          if (typeof engFast.addLog === 'function') {
+            engFast.addLog(
+              `[Omni →] 已提交 #${taskId.slice(-6)}${params.ui_trace ? ' (' + params.ui_trace + ')' : ''}`
+            );
+          }
+        }
+        const curTurns = E && E.getAssistantTurns ? E.getAssistantTurns(doc) : [];
+        const baseCount =
+          typeof params.baseline_turn_count === 'number' ? params.baseline_turn_count : 0;
+        const baseSlice = curTurns.slice(0, baseCount);
+        const baseFp = E && E.computeResponseFingerprint ? E.computeResponseFingerprint(baseSlice) : null;
+        const nowTs = nowFn();
+        const curUrl = (win && win.location && win.location.href) || '';
+        activeTask = {
+          taskId,
+          phase: 'watching',
+          startedAt: nowTs,
+          submittedAt: nowTs,
+          baselineTurnSet: new WeakSet(baseSlice),
+          baselineTurnCount: baseCount,
+          baselineFp: baseFp,
+          lastSeenFp: baseFp,
+          lastFpChangeAt: nowTs,
+          lastProgressAt: nowTs,
+          sawActivity: true,
+          baseAllow: getAllowCount(),
+          baseCont: getContinueCount(),
+          lastReportedAllow: 0,
+          lastUrl: curUrl,
+          mcpApp: String(params.mcp_app || '').trim().replace(/^@+/, ''),
+          mentionChipSelected: Boolean(params.mention_chip_selected),
+          timerId: null
+        };
+        activeTask.timerId = timers.setInterval(checkActiveTaskProgress, 500);
+        sendBg({ type: 'GMAH_OMNI_TAB_STATUS', status: getTabStatus() });
+        return {
+          accepted: true,
+          state: 'running',
+          conversation_id: extractConvId(curUrl),
+          conversation_url: curUrl,
+          mention_chip_selected: activeTask.mentionChipSelected
+        };
+      }
+
       const preStatus = getTabStatus();
       if (preStatus.non_chat) {
         return { accepted: false, error: '当前标签页不是 Gemini 对话页' };
@@ -1368,12 +1427,15 @@
         // Allow Angular/Quill microtask to update form validity & enable the blue ↑ submit button
         await waitMs(90);
         curInput = (E && E.findPromptInput ? E.findPromptInput(doc, win) : null) || curInput;
+        const wroteNonEmpty = Boolean(
+          (E && E.readPromptInputText ? E.readPromptInputText(curInput) : '').length > 0
+        );
         const userCountBefore = queryDeep(doc, USER_TURN_SELECTOR).length;
         const preSubmitUrl = (win && win.location && win.location.href) || '';
 
         const hasSubmissionStarted = () => {
-          const stopNow = E && E.findStopButton ? E.findStopButton(doc, win) : null;
-          if (stopNow) return true;
+          const rawStop = E && E.findStopButton ? E.findStopButton(doc, win, null, true) : null;
+          if (rawStop && isStrictlyVisibleElement(rawStop, win)) return true;
           if (queryDeep(doc, USER_TURN_SELECTOR).length > userCountBefore) return true;
           const turnsNow = E && E.getAssistantTurns ? E.getAssistantTurns(doc) : [];
           if (turnsNow.length > baselineTurns.length) return true;
@@ -1383,7 +1445,7 @@
           }
           const liveInput = (E && E.findPromptInput ? E.findPromptInput(doc, win) : null) || curInput;
           const rem = E && E.readPromptInputText ? E.readPromptInputText(liveInput) : '';
-          return rem.length === 0;
+          return wroteNonEmpty && rem.length === 0;
         };
 
         let sent = false;

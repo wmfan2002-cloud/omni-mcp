@@ -7,7 +7,7 @@
 
   const STORAGE_KEY = (D && D.STORAGE_KEY) || 'gmah_settings_v1';
   const PAIRING_STORAGE_KEY = 'gmah_omni_pairing_v1';
-  const EXTENSION_VERSION = '2.3.3';
+  const EXTENSION_VERSION = '2.3.4';
   const WS_HEARTBEAT_MS = 18000;
   const ACTIVE_TASK_WATCHDOG_MS = 1400;
   const DISPATCH_STAGGER_MS = 650;
@@ -75,6 +75,1179 @@
     } catch (_) {
       return { ok: false };
     }
+  }
+
+  /**
+   * Self-contained MAIN-world atomic step executor driven by Service Worker unthrottled timers.
+   * Eliminates:
+   *  1) Double-click toggle race (Isolated World + MAIN World clicking dropdown triggers twice);
+   *  2) Chromium 1000ms nested setTimeout clamping inside hidden background tabs;
+   *  3) Material Symbol icon ligature pollution ("check", "arrow_right") inside menu item titles;
+   *  4) CSS class / ShadowRoot drift via Pre-Click vs Post-Click visible DOM diffing.
+   */
+  function mainWorldDispatchStep(step, payload, docOverride, winOverride) {
+    const d = docOverride || (typeof document !== 'undefined' ? document : null);
+    const w = winOverride || (typeof window !== 'undefined' ? window : null);
+    const args = payload && typeof payload === 'object' ? payload : {};
+    if (!d || !w) return { handled: false };
+
+    const ICON_TAGS = new Set(['MAT-ICON', 'SVG', 'PATH', 'CIRCLE', 'RECT', 'POLYGON', 'POLYLINE', 'LINE', 'G', 'DEFS']);
+    const ICON_CLASS_RE = /\b(?:google-symbols|material-symbols(?:-outlined|-rounded|-sharp)?|material-icons|cdk-visually-hidden|visually-hidden|sr-only)\b/i;
+    const HIDDEN_CLASS_RE = /\b(?:ng-hide|cdk-visually-hidden|visually-hidden|display-none|d-none|invisible)\b/i;
+    const CHAT_WORDS = new Set(['chat', '对话', '對話', '聊天', 'チャット']);
+    const TASK_WORDS = new Set(['task', 'tasks', '任务', '任務', 'タスク']);
+    const SEND_LIGATURES = new Set(['send', 'send_spark', 'arrow_upward', 'arrow_upward_alt', 'north']);
+    const BLOCKED_COMPOSER_LIGATURES = new Set([
+      'add', 'add_2', 'add_circle', 'attach_file', 'upload', 'mic', 'mic_none', 'graphic_eq',
+      'voice_chat', 'audio_spark', 'stop', 'stop_circle', 'keyboard_arrow_down', 'keyboard_arrow_up',
+      'expand_more', 'expand_less', 'arrow_drop_down', 'arrow_drop_up', 'unfold_more', 'tune', 'more_vert'
+    ]);
+    const NON_SEND_VOCAB_RE =
+      /(?:^|[\s_-])(?:stop|pause|microphone|mic|voice|audio|dictation|live|attach|upload|add|plus|tools?|model|mode|picker|switcher|settings|menu|more|feedback|copy|share|regenerate|canvas|research)(?:[\s_-]|$)|停止|中止|暂停|暫停|麦克风|麥克風|语音|語音|上传|上傳|添加|新增|模型|模式|反馈|意見回饋/i;
+
+    const ALIAS_GROUPS = [
+      ['fast', 'flash', 'hydrogen', '4 hydrogen', 'everyday help', '快速', '高速', '日常帮助', '日常協助'],
+      ['thinking', 'neon', '4 neon', 'deeper analysis', '思考', '思考模式', '思考モード', '深度思考', '深度分析', '深入分析'],
+      ['pro', 'carbon', '4 carbon', 'code & complex work', '代码与复杂工作', '程式碼與複雜工作'],
+      ['auto', '自动', '自動']
+    ];
+
+    function getCls(el) {
+      if (!el) return '';
+      return typeof el.className === 'string' ? el.className : ((el.getAttribute && el.getAttribute('class')) || '');
+    }
+
+    function isIconNode(node) {
+      if (!node || node.nodeType !== 1) return false;
+      const tg = (node.tagName || '').toUpperCase();
+      if (ICON_TAGS.has(tg)) return true;
+      if (ICON_CLASS_RE.test(getCls(node))) return true;
+      if (node.getAttribute && node.getAttribute('aria-hidden') === 'true' && tg === 'SPAN' && String(node.textContent || '').trim().length <= 24) {
+        const t = String(node.textContent || '').trim();
+        if (/^[a-z0-9_]+$/.test(t) && ( t.includes('_') || t === 'check' || t === 'done' || t === 'add' || t === 'mic' || t === 'send')) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function isVis(el, strictOpacity) {
+      if (!el || el.nodeType !== 1 || el.isConnected === false) return false;
+      if (el.hidden === true) return false;
+      if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+      let cur = el;
+      let depth = 0;
+      while (cur && cur.nodeType === 1 && depth++ < 32) {
+        if (cur.hidden === true) return false;
+        if (cur.getAttribute && cur.getAttribute('aria-hidden') === 'true') return false;
+        if (HIDDEN_CLASS_RE.test(getCls(cur))) return false;
+        if (typeof w.getComputedStyle === 'function') {
+          try {
+            const st = w.getComputedStyle(cur);
+            if (st) {
+              if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return false;
+              if (strictOpacity !== false && st.opacity !== '' && Number.isFinite(parseFloat(st.opacity)) && parseFloat(st.opacity) <= 0.02) {
+                return false;
+              }
+            }
+          } catch (_) {}
+        }
+        cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+      }
+      return true;
+    }
+
+    function isDisabled(el) {
+      if (!el) return true;
+      if (el.disabled === true) return true;
+      if (/\b(?:disabled|mat-mdc-button-disabled)\b/i.test(getCls(el))) return true;
+      if (el.getAttribute) {
+        if (el.getAttribute('disabled') !== null || el.getAttribute('aria-disabled') === 'true') return true;
+      }
+      return false;
+    }
+
+    // Extracts visible human text lines from an element while stripping Material icon ligatures & hidden SR spans.
+    function extractCleanLines(el) {
+      if (!el) return [];
+      const chunks = [];
+      const BLOCK_TAGS = new Set(['DIV', 'P', 'LI', 'TR', 'H1', 'H2', 'H3', 'H4', 'BR', 'SECTION', 'HEADER']);
+      let walkedChildNodes = false;
+      function walkText(node) {
+        if (!node) return;
+        if (node.nodeType === 3) {
+          walkedChildNodes = true;
+          chunks.push(node.nodeValue || '');
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        if (isIconNode(node) || HIDDEN_CLASS_RE.test(getCls(node)) || node.hidden === true) return;
+        if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return;
+        const tg = (node.tagName || '').toUpperCase();
+        if (tg === 'BR') {
+          chunks.push('\n');
+          return;
+        }
+        const isBlk = BLOCK_TAGS.has(tg);
+        if (isBlk) chunks.push('\n');
+        if (node.childNodes && node.childNodes.length > 0) {
+          for (let i = 0; i < node.childNodes.length; i++) walkText(node.childNodes[i]);
+        } else if (Array.isArray(node.children) && node.children.length > 0) {
+          walkedChildNodes = true;
+          for (let i = 0; i < node.children.length; i++) {
+            walkText(node.children[i]);
+            chunks.push('\n');
+          }
+        } else if (typeof node.innerText === 'string' || typeof node.textContent === 'string') {
+          walkedChildNodes = true;
+          chunks.push(String(node.innerText || node.textContent || ''));
+        }
+        if (isBlk) chunks.push('\n');
+      }
+      walkText(el);
+      const joined = walkedChildNodes ? chunks.join('') : String(el.innerText || el.textContent || '');
+      return joined
+        .split(/\r?\n/)
+        .map((l) => l.replace(/[\u200B-\u200D\uFEFF✓✔▸›>]+/g, ' ').replace(/\s+/g, ' ').trim())
+        .filter(Boolean);
+    }
+
+    function walkDeep(rootNode, maxNodes) {
+      const out = [];
+      const visited = new Set();
+      const cap = maxNodes || 4500;
+      function visit(node, depth) {
+        if (!node || depth > 26 || visited.has(node) || out.length >= cap) return;
+        visited.add(node);
+        if (node.nodeType === 1) {
+          if (node.id === 'gmah-hud') return;
+          const tg = (node.tagName || '').toUpperCase();
+          if (tg === 'SCRIPT' || tg === 'STYLE' || tg === 'NOSCRIPT') return;
+          out.push(node);
+          if (node.shadowRoot) visit(node.shadowRoot, depth + 1);
+        }
+        if (node.children && node.children.length > 0) {
+          for (let i = 0; i < node.children.length; i++) visit(node.children[i], depth + 1);
+        } else if (typeof node.querySelectorAll === 'function') {
+          try {
+            const all = node.querySelectorAll('*');
+            for (let i = 0; i < all.length && out.length < cap; i++) {
+              const item = all[i];
+              if (!visited.has(item)) {
+                visited.add(item);
+                if (item.id !== 'gmah-hud') out.push(item);
+                if (item.shadowRoot) visit(item.shadowRoot, depth + 1);
+              }
+            }
+          } catch (_) {}
+        }
+      }
+      visit(rootNode || d.body || d, 0);
+      return out;
+    }
+
+    function hasDisallowedAncestor(el, disallowRe) {
+      let cur = el;
+      let depth = 0;
+      while (cur && cur.nodeType === 1 && depth++ < 28) {
+        if (cur.id === 'gmah-hud') return true;
+        const tg = (cur.tagName || '').toUpperCase();
+        if (disallowRe.test(tg)) return true;
+        cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+      }
+      return false;
+    }
+
+    function unwrapClickable(el) {
+      if (!el || el.nodeType !== 1) return el;
+      const tg = (el.tagName || '').toUpperCase();
+      if (tg === 'BUTTON') return el;
+      try {
+        if (el.shadowRoot && typeof el.shadowRoot.querySelector === 'function') {
+          const sb = el.shadowRoot.querySelector('button, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="option"], [role="tab"]');
+          if (sb && !isDisabled(sb)) return sb;
+        }
+        if (typeof el.querySelector === 'function') {
+          const ib = el.querySelector('button, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="option"], [role="tab"]');
+          if (ib && !isDisabled(ib)) return ib;
+        }
+      } catch (_) {}
+      return el;
+    }
+
+    function centerCoords(target) {
+      if (target && typeof target.getBoundingClientRect === 'function') {
+        try {
+          const r = target.getBoundingClientRect();
+          if (r && r.width > 0 && r.height > 0) {
+            return {
+              clientX: Math.round((Number.isFinite(r.left) ? r.left : 0) + r.width * 0.5),
+              clientY: Math.round((Number.isFinite(r.top) ? r.top : 0) + r.height * 0.5)
+            };
+          }
+        } catch (_) {}
+      }
+      return {};
+    }
+
+    function fireHoverOnly(el) {
+      const target = unwrapClickable(el);
+      if (!target) return false;
+      const coords = centerCoords(target);
+      if (typeof target.focus === 'function') {
+        try { target.focus({ preventScroll: true }); } catch (_) { try { target.focus(); } catch (_) {} }
+      }
+      const base = Object.assign({ bubbles: true, cancelable: true, composed: true, button: 0 }, typeof w.addEventListener === 'function' ? { view: w } : {}, coords);
+      const enter = Object.assign({ bubbles: false, cancelable: false, composed: true, buttons: 0 }, typeof w.addEventListener === 'function' ? { view: w } : {}, coords);
+      try {
+        if (typeof w.PointerEvent === 'function') {
+          target.dispatchEvent(new w.PointerEvent('pointerenter', Object.assign({ pointerId: 1, isPrimary: true }, enter)));
+          target.dispatchEvent(new w.PointerEvent('pointerover', Object.assign({ pointerId: 1, isPrimary: true }, base)));
+          target.dispatchEvent(new w.PointerEvent('pointermove', Object.assign({ pointerId: 1, isPrimary: true }, base)));
+        }
+        if (typeof w.MouseEvent === 'function') {
+          target.dispatchEvent(new w.MouseEvent('mouseenter', enter));
+          target.dispatchEvent(new w.MouseEvent('mouseover', base));
+          target.dispatchEvent(new w.MouseEvent('mousemove', base));
+        }
+      } catch (_) {}
+      return true;
+    }
+
+    function fireSingleClick(el) {
+      const target = unwrapClickable(el);
+      if (!target) return false;
+      const coords = centerCoords(target);
+      if (typeof target.focus === 'function') {
+        try { target.focus({ preventScroll: true }); } catch (_) { try { target.focus(); } catch (_) {} }
+      }
+      const base = Object.assign({ bubbles: true, cancelable: true, composed: true, button: 0 }, typeof w.addEventListener === 'function' ? { view: w } : {}, coords);
+      const enter = Object.assign({ bubbles: false, cancelable: false, composed: true, buttons: 0 }, typeof w.addEventListener === 'function' ? { view: w } : {}, coords);
+      try {
+        if (typeof w.PointerEvent === 'function') {
+          target.dispatchEvent(new w.PointerEvent('pointerenter', Object.assign({ pointerId: 1, isPrimary: true }, enter)));
+          target.dispatchEvent(new w.PointerEvent('pointerover', Object.assign({ pointerId: 1, isPrimary: true }, base)));
+          target.dispatchEvent(new w.PointerEvent('pointerdown', Object.assign({ pointerId: 1, isPrimary: true, buttons: 1, detail: 1 }, base)));
+        }
+        if (typeof w.MouseEvent === 'function') {
+          target.dispatchEvent(new w.MouseEvent('mouseenter', enter));
+          target.dispatchEvent(new w.MouseEvent('mouseover', base));
+          target.dispatchEvent(new w.MouseEvent('mousedown', Object.assign({ buttons: 1, detail: 1 }, base)));
+        }
+        if (typeof w.PointerEvent === 'function') {
+          target.dispatchEvent(new w.PointerEvent('pointerup', Object.assign({ pointerId: 1, isPrimary: true, buttons: 0, detail: 1 }, base)));
+        }
+        if (typeof w.MouseEvent === 'function') {
+          target.dispatchEvent(new w.MouseEvent('mouseup', Object.assign({ buttons: 0, detail: 1 }, base)));
+        }
+      } catch (_) {}
+      if (typeof target.click === 'function') {
+        target.click();
+      } else if (typeof w.MouseEvent === 'function') {
+        target.dispatchEvent(new w.MouseEvent('click', Object.assign({ buttons: 0, detail: 1 }, base)));
+      }
+      return true;
+    }
+
+    function normModel(s) {
+      return String(s || '')
+        .replace(/[\u200B-\u200D\uFEFF]/g, '')
+        .replace(/[▾▼⌄▴▲⌃^▸›>✓✔]+/g, ' ')
+        .replace(/\b(\d+)\.0\b/g, '$1')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase()
+        .replace(/^gemini\s+/i, '')
+        .trim();
+    }
+
+    function isThinkingMenuRow(title, fullText) {
+      const t = normModel(title);
+      const f = normModel(fullText);
+      return (
+        /^(?:thinking\s*(?:level|depth|effort|budget)|思考(?:级别|等級|强度|強度|档位|檔位|深度)|思考レベル)(?:\b|\s|$)/i.test(t) ||
+        /^(?:thinking\s*(?:level|depth|effort|budget)|思考(?:级别|等級|强度|強度|档位|檔位|深度)|思考レベル)(?:\b|\s|$)/i.test(f)
+      );
+    }
+
+    function aliasGroupOf(norm) {
+      if (!norm) return -1;
+      for (let i = 0; i < ALIAS_GROUPS.length; i++) {
+        if (ALIAS_GROUPS[i].indexOf(norm) >= 0) return i;
+      }
+      return -1;
+    }
+
+    function wordMatch(hay, needle) {
+      if (!hay || !needle) return false;
+      if (/^[a-z0-9 .&-]+$/i.test(needle)) {
+        const esc = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        return new RegExp(`(?:^|[^a-z0-9_])${esc}(?:$|[^a-z0-9_])`, 'i').test(hay);
+      }
+      return hay.includes(needle);
+    }
+
+    function scoreModel(title, fullText, target) {
+      const tNorm = normModel(title);
+      const fNorm = normModel(fullText || title);
+      const want = normModel(target);
+      if (!want || (!tNorm && !fNorm)) return 0;
+      if (isThinkingMenuRow(tNorm, fNorm)) return 0;
+      if (/\b(?:upgrade|subscribe|google one|learn more)\b|升级|升級|订阅|訂閱|开通|開通/i.test(fNorm)) return 0;
+      if (tNorm === want) return 100;
+      const wantGrp = aliasGroupOf(want);
+      const titleGrp = aliasGroupOf(tNorm);
+      if (wantGrp >= 0 && titleGrp >= 0) return wantGrp === titleGrp ? 92 : 0;
+      // Check leading group conflict (e.g. "thinking with 3 pro" vs "pro")
+      for (let g = 0; g < ALIAS_GROUPS.length; g++) {
+        for (let k = 0; k < ALIAS_GROUPS[g].length; k++) {
+          const al = ALIAS_GROUPS[g][k];
+          if (tNorm.startsWith(al + ' ') && wantGrp >= 0 && g !== wantGrp) return 0;
+        }
+      }
+      if (tNorm && wordMatch(tNorm, want)) return 82;
+      if (fNorm && wordMatch(fNorm, want)) return 80;
+      if (wantGrp >= 0) {
+        for (let k = 0; k < ALIAS_GROUPS[wantGrp].length; k++) {
+          const al = ALIAS_GROUPS[wantGrp][k];
+          if (wordMatch(tNorm, al)) return 86;
+          if (wordMatch(fNorm, al)) return 76;
+        }
+      }
+      return 0;
+    }
+
+    function findEditor() {
+      const all = walkDeep(d.body || d);
+      const sels = [
+        (n) => /\bql-editor\b/i.test(getCls(n)) && n.getAttribute && n.getAttribute('contenteditable') === 'true',
+        (n) => n.getAttribute && n.getAttribute('contenteditable') === 'true' && (n.getAttribute('role') === 'textbox' || hasTagAncestor(n, 'RICH-TEXTAREA')),
+        (n) => (n.tagName || '').toUpperCase() === 'TEXTAREA'
+      ];
+      for (let s = 0; s < sels.length; s++) {
+        for (let i = 0; i < all.length; i++) {
+          const n = all[i];
+          if (!sels[s](n)) continue;
+          if (hasDisallowedAncestor(n, /^(?:NAV|ASIDE|HEADER|DIALOG|MAT-DIALOG-CONTAINER)$/)) continue;
+          if (n.readOnly === true || (n.getAttribute && n.getAttribute('aria-readonly') === 'true')) continue;
+          if (isVis(n, false)) return n;
+        }
+      }
+      return null;
+    }
+
+    function hasTagAncestor(el, wantTag) {
+      let cur = el;
+      let depth = 0;
+      while (cur && cur.nodeType === 1 && depth++ < 14) {
+        if ((cur.tagName || '').toUpperCase() === wantTag) return true;
+        cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+      }
+      return false;
+    }
+
+    function readEditor(el) {
+      if (!el) return '';
+      const tg = (el.tagName || '').toUpperCase();
+      const raw = tg === 'TEXTAREA' || tg === 'INPUT' ? String(el.value || '') : String(el.innerText || el.textContent || '');
+      return raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    }
+
+    function findModelSwitcher() {
+      const all = walkDeep(d.body || d);
+      let best = null;
+      let bestScore = -1;
+      for (let i = 0; i < all.length; i++) {
+        const n = all[i];
+        const tg = (n.tagName || '').toUpperCase();
+        const role = (n.getAttribute && n.getAttribute('role')) || '';
+        if (tg !== 'BUTTON' && role !== 'button') continue;
+        if (!isVis(n, false) || isDisabled(n)) continue;
+        if (hasDisallowedAncestor(n, /^(?:NAV|ASIDE|USER-QUERY|MODEL-RESPONSE)$/)) continue;
+        if (isInsideOverlayMenu(n)) continue;
+        const testId = (n.getAttribute && (n.getAttribute('data-test-id') || n.getAttribute('data-testid'))) || '';
+        const aria = (n.getAttribute && n.getAttribute('aria-label')) || '';
+        const cls = getCls(n);
+        const lines = extractCleanLines(n);
+        const label = (lines[0] || '').replace(/[▾▼⌄▴▲⌃^▸›>]+$/g, '').trim();
+        const explicit =
+          testId === 'bard-mode-menu-button' ||
+          /bard-mode|model-selector|model-switcher|mode-switcher/i.test(testId) ||
+          /\b(?:gds-mode-switch-button|input-area-switch|model-picker-button|model-selector-button)\b/i.test(cls) ||
+          hasTagAncestor(n, 'BARD-MODE-SWITCHER') ||
+          hasTagAncestor(n, 'MODEL-PICKER') ||
+          hasTagAncestor(n, 'MODEL-SWITCHER') ||
+          /(?:switch|choose|select)\s+model|mode\s+picker|模型|模式选择|モデル/i.test(aria);
+        const hasPopup = n.getAttribute && ['menu', 'listbox', 'dialog', 'true'].indexOf(n.getAttribute('aria-haspopup') || '') >= 0;
+        let hasChevron = /[▾▼⌄▴▲⌃^]/.test(String(n.textContent || ''));
+        if (!hasChevron && typeof n.querySelectorAll === 'function') {
+          try {
+            const ic = n.querySelectorAll('mat-icon, .google-symbols, .material-symbols-outlined, .material-symbols-rounded');
+            for (let k = 0; k < ic.length; k++) {
+              const lt = String(ic[k].textContent || '').trim();
+              if (/keyboard_arrow_(?:down|up)|expand_(?:more|less)|arrow_drop_(?:down|up)|unfold_more/.test(lt)) {
+                hasChevron = true;
+                break;
+              }
+            }
+          } catch (_) {}
+        }
+        const modelHint = /\b(?:carbon|neon|hydrogen|auto|pro|thinking|fast|flash|2\.5|3|4)\b|快速|思考|自动/i.test(label);
+        if (!explicit && !((hasPopup || hasChevron) && modelHint)) continue;
+        const sc = (explicit ? 100 : 40) + (label ? 20 : 0) + (hasChevron ? 10 : 0) + (hasPopup ? 10 : 0);
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = { el: n, label };
+        }
+      }
+      return best;
+    }
+
+    function isInsideOverlayMenu(el) {
+      let cur = el;
+      let depth = 0;
+      while (cur && cur.nodeType === 1 && depth++ < 20) {
+        const tg = (cur.tagName || '').toUpperCase();
+        const role = (cur.getAttribute && cur.getAttribute('role')) || '';
+        const cls = getCls(cur);
+        if (
+          tg === 'BARD-MODE-SWITCHER-MENU' ||
+          tg === 'MAT-BOTTOM-SHEET-CONTAINER' ||
+          role === 'menu' ||
+          role === 'listbox' ||
+          /\b(?:cdk-overlay-pane|mat-mdc-menu-panel|bard-mode-list)\b/i.test(cls) ||
+          (cur.getAttribute && cur.getAttribute('popover') !== null)
+        ) {
+          return true;
+        }
+        cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+      }
+      return false;
+    }
+
+    function collectMenuRows(diffWeakSet, switcherEl) {
+      const all = walkDeep(d.body || d);
+      const rawRows = [];
+      const isInteractiveRow = (n) => {
+        const tg = (n.tagName || '').toUpperCase();
+        const role = ((n.getAttribute && n.getAttribute('role')) || '').toLowerCase();
+        const cls = getCls(n);
+        return (
+          role === 'menuitem' ||
+          role === 'menuitemradio' ||
+          role === 'option' ||
+          tg === 'BUTTON' ||
+          tg === 'MAT-OPTION' ||
+          tg === 'MD-MENU-ITEM' ||
+          tg === 'GDS-MENU-ITEM' ||
+          /\b(?:mat-mdc-menu-item|mat-mdc-option|bard-mode-list-button|mode-option|model-option)\b/i.test(cls) ||
+          (n.getAttribute && n.getAttribute('tabindex') !== null && tg !== 'DIV')
+        );
+      };
+
+      for (let i = 0; i < all.length; i++) {
+        const n = all[i];
+        if (n === switcherEl) continue;
+        if (!isVis(n, true) || isDisabled(n)) continue;
+        if (hasDisallowedAncestor(n, /^(?:NAV|ASIDE|HEADER|USER-QUERY|MODEL-RESPONSE|RICH-TEXTAREA)$/)) continue;
+        const inOverlay = isInsideOverlayMenu(n);
+        const inDiff = Boolean(diffWeakSet && !diffWeakSet.has(n));
+        if (!inOverlay && !inDiff) continue;
+        if (!isInteractiveRow(n)) continue;
+        const lines = extractCleanLines(n);
+        if (lines.length === 0) continue;
+        const fullText = lines.join(' ').trim();
+        if (!fullText || fullText.length > 120) continue;
+        rawRows.push({ el: n, title: lines[0], lines, fullText });
+      }
+
+      // Exclude outer wrapper rows that contain 2+ interactive child rows
+      const rowEls = rawRows.map((r) => r.el);
+      const filtered = rawRows.filter((r) => {
+        let childCount = 0;
+        for (let k = 0; k < rowEls.length; k++) {
+          if (rowEls[k] !== r.el && typeof r.el.contains === 'function' && r.el.contains(rowEls[k])) {
+            childCount++;
+            if (childCount >= 2) return false;
+          }
+        }
+        return true;
+      });
+
+      return filtered.map((r) => {
+        const rawTxt = String(r.el.innerText || r.el.textContent || '');
+        let hasCheckIcon = /[✓✔]/.test(rawTxt);
+        if (!hasCheckIcon && r.el.getAttribute) {
+          if (r.el.getAttribute('aria-checked') === 'true' || r.el.getAttribute('aria-selected') === 'true') {
+            hasCheckIcon = true;
+          }
+        }
+        if (!hasCheckIcon && typeof r.el.querySelectorAll === 'function') {
+          try {
+            const ic = r.el.querySelectorAll('mat-icon, .google-symbols, .material-symbols-outlined, .material-symbols-rounded');
+            for (let k = 0; k < ic.length; k++) {
+              const lt = String(ic[k].textContent || (ic[k].getAttribute && (ic[k].getAttribute('fonticon') || ic[k].getAttribute('data-mat-icon-name'))) || '').trim();
+              if ((lt === 'check' || lt === 'done' || lt === 'radio_button_checked') && isVis(ic[k], true)) {
+                hasCheckIcon = true;
+                break;
+              }
+            }
+          } catch (_) {}
+        }
+        return { el: r.el, title: r.title, fullText: r.fullText, selected: hasCheckIcon };
+      });
+    }
+
+    function closeMenus() {
+      let closed = 0;
+      try {
+        const sw = findModelSwitcher();
+        const all = walkDeep(d.body || d);
+        const overlays = all.filter((n) => /\b(?:cdk-overlay-backdrop)\b/i.test(getCls(n)) && isVis(n, false));
+        for (let i = overlays.length - 1; i >= 0; i--) {
+          try { overlays[i].click(); closed++; } catch (_) {}
+        }
+        const menus = all.filter((n) => isInsideOverlayMenu(n) && isVis(n, true));
+        const diffRows = w.__gmahPreMenuEls ? collectMenuRows(w.__gmahPreMenuEls, sw ? sw.el : null) : [];
+        if ((menus.length > 0 || diffRows.length > 0) && typeof w.KeyboardEvent === 'function') {
+          const esc = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true, composed: true };
+          for (const tgt of [diffRows[0] && diffRows[0].el, menus[menus.length - 1], d.activeElement, d.body]) {
+            if (tgt && typeof tgt.dispatchEvent === 'function') {
+              try {
+                tgt.dispatchEvent(new w.KeyboardEvent('keydown', esc));
+                tgt.dispatchEvent(new w.KeyboardEvent('keyup', esc));
+                closed++;
+              } catch (_) {}
+            }
+          }
+        }
+        // If a custom non-backdrop menu is still open after Escape, toggle the switcher button once to close it
+        if (w.__gmahPreMenuEls && sw && sw.el) {
+          const stillOpen = collectMenuRows(w.__gmahPreMenuEls, sw.el);
+          if (stillOpen.length >= 2) {
+            fireSingleClick(sw.el);
+            closed++;
+          }
+        }
+        w.__gmahPreMenuEls = null;
+        w.__gmahPreSubmenuEls = null;
+      } catch (_) {}
+      return closed;
+    }
+
+    function findModeControls() {
+      const all = walkDeep(d.body || d);
+      const chats = [];
+      const tasks = [];
+      const seenChat = new Set();
+      const seenTask = new Set();
+
+      function isInteractiveModeNode(el) {
+        if (!el || el.nodeType !== 1) return false;
+        const tg = (el.tagName || '').toUpperCase();
+        const role = ((el.getAttribute && el.getAttribute('role')) || '').toLowerCase();
+        return (
+          tg === 'BUTTON' ||
+          tg === 'MAT-BUTTON-TOGGLE' ||
+          tg === 'MAT-CHIP-OPTION' ||
+          tg === 'MAT-CHIP' ||
+          tg === 'LABEL' ||
+          role === 'tab' ||
+          role === 'radio' ||
+          role === 'button' ||
+          Boolean(el.getAttribute && el.getAttribute('tabindex') !== null)
+        );
+      }
+
+      function climbModeTarget(node, wordSet) {
+        let best = null;
+        const desc = walkDeep(node, 24);
+        for (let i = 0; i < desc.length; i++) {
+          if (isInteractiveModeNode(desc[i])) {
+            const dl = extractCleanLines(desc[i]).join(' ').trim().toLowerCase();
+            if (wordSet.has(dl)) {
+              best = desc[i];
+              if ((desc[i].tagName || '').toUpperCase() === 'BUTTON') return desc[i];
+            }
+          }
+        }
+        let cur = node;
+        let depth = 0;
+        while (cur && cur.nodeType === 1 && depth++ < 5) {
+          const lines = extractCleanLines(cur);
+          const joined = lines.join(' ').trim().toLowerCase();
+          if (!wordSet.has(joined)) break;
+          if (isInteractiveModeNode(cur)) {
+            best = cur;
+            if ((cur.tagName || '').toUpperCase() === 'BUTTON') return cur;
+          }
+          cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+        }
+        return best || node;
+      }
+
+      for (let i = 0; i < all.length; i++) {
+        const n = all[i];
+        if (!isVis(n, false) || isDisabled(n)) continue;
+        if (hasDisallowedAncestor(n, /^(?:NAV|ASIDE|HEADER|USER-QUERY|MODEL-RESPONSE|RICH-TEXTAREA)$/)) continue;
+        if (isInsideOverlayMenu(n)) continue;
+        const lines = extractCleanLines(n);
+        if (lines.length !== 1) continue;
+        const txt = lines[0].toLowerCase();
+        if (CHAT_WORDS.has(txt)) {
+          const tgt = climbModeTarget(n, CHAT_WORDS);
+          if (!seenChat.has(tgt)) {
+            seenChat.add(tgt);
+            chats.push(tgt);
+          }
+        } else if (TASK_WORDS.has(txt)) {
+          const tgt = climbModeTarget(n, TASK_WORDS);
+          if (!seenTask.has(tgt)) {
+            seenTask.add(tgt);
+            tasks.push(tgt);
+          }
+        }
+      }
+
+      let bestPair = null;
+      let bestScore = -1;
+      for (let i = 0; i < chats.length; i++) {
+        const c = chats[i];
+        for (let j = 0; j < tasks.length; j++) {
+          const t = tasks[j];
+          let sc = 0;
+          // Shared ancestor up to 8 hops (crossing shadow hosts)
+          const cAncs = new Map();
+          let cur = c;
+          for (let h = 0; cur && h <= 8; h++) {
+            const tg = (cur.tagName || '').toUpperCase();
+            if (tg === 'BODY' || tg === 'HTML') break;
+            cAncs.set(cur, h);
+            cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+          }
+          cur = t;
+          for (let h = 0; cur && h <= 8; h++) {
+            if (cAncs.has(cur)) {
+              sc += Math.max(20, 120 - (cAncs.get(cur) + h) * 8);
+              break;
+            }
+            cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+          }
+          if (typeof c.getBoundingClientRect === 'function' && typeof t.getBoundingClientRect === 'function') {
+            try {
+              const rc = c.getBoundingClientRect();
+              const rt = t.getBoundingClientRect();
+              if (rc.width > 0 && rt.width > 0 && Math.abs(rc.top - rt.top) <= 26 && Math.abs(rt.left - rc.left) <= 260) {
+                sc += 60;
+              }
+            } catch (_) {}
+          }
+          if (sc > bestScore) {
+            bestScore = sc;
+            bestPair = { chatEl: c, taskEl: t };
+          }
+        }
+      }
+
+      if (!bestPair) return { chatEl: null, taskEl: null, activeMode: '' };
+
+      const checkSel = (el) => {
+        for (const node of [el, unwrapClickable(el), el.parentElement]) {
+          if (!node || node.nodeType !== 1) continue;
+          if (node.getAttribute) {
+            for (const a of ['aria-selected', 'aria-pressed', 'aria-checked', 'data-selected', 'data-active']) {
+              const v = node.getAttribute(a);
+              if (v === 'true') return true;
+              if (v === 'false') return false;
+            }
+          }
+          if (/\b(?:selected|active|checked|is-active|is-selected|mat-button-toggle-checked|mdc-tab--active|mat-mdc-chip-selected)\b/i.test(getCls(node))) {
+            return true;
+          }
+        }
+        return null;
+      };
+
+      const isOpaqueBg = (el) => {
+        if (typeof w.getComputedStyle !== 'function') return false;
+        for (const node of [el, unwrapClickable(el), el.parentElement]) {
+          if (!node || node.nodeType !== 1) continue;
+          try {
+            const st = w.getComputedStyle(node);
+            const bg = String((st && st.backgroundColor) || '').trim().toLowerCase();
+            if (!bg || bg === 'transparent' || bg === 'none') continue;
+            const m = bg.match(/^rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)$/);
+            if (m) {
+              if (parseFloat(m[1]) > 0.08) return true;
+            } else if (bg.startsWith('rgb(') || bg.startsWith('#')) {
+              return true;
+            }
+          } catch (_) {}
+        }
+        return false;
+      };
+
+      let activeMode = '';
+      const cs = checkSel(bestPair.chatEl);
+      const ts = checkSel(bestPair.taskEl);
+      if (cs === true && ts !== true) activeMode = 'chat';
+      else if (ts === true && cs !== true) activeMode = 'task';
+      else {
+        const co = isOpaqueBg(bestPair.chatEl);
+        const to = isOpaqueBg(bestPair.taskEl);
+        if (co && !to) activeMode = 'chat';
+        else if (to && !co) activeMode = 'task';
+      }
+
+      return { chatEl: bestPair.chatEl, taskEl: bestPair.taskEl, activeMode };
+    }
+
+    function findLiveStop() {
+      const all = walkDeep(d.body || d);
+      for (let i = 0; i < all.length; i++) {
+        const n = all[i];
+        const tg = (n.tagName || '').toUpperCase();
+        const role = (n.getAttribute && n.getAttribute('role')) || '';
+        if (tg !== 'BUTTON' && role !== 'button') continue;
+        if (!isVis(n, true) || isDisabled(n)) continue;
+        if (hasDisallowedAncestor(n, /^(?:NAV|ASIDE|HEADER|USER-QUERY|MODEL-RESPONSE)$/)) continue;
+        const aria = `${(n.getAttribute && n.getAttribute('aria-label')) || ''} ${getCls(n)}`;
+        if (/\bstop(?:-button)?\b|停止|取消生成|终止|終止|中止/i.test(aria)) return n;
+        if (typeof n.querySelectorAll === 'function') {
+          try {
+            const ic = n.querySelectorAll('mat-icon, .google-symbols, .material-symbols-outlined, .material-symbols-rounded');
+            for (let k = 0; k < ic.length; k++) {
+              const lt = String(ic[k].textContent || (ic[k].getAttribute && (ic[k].getAttribute('fonticon') || ic[k].getAttribute('data-mat-icon-name'))) || '').trim();
+              if (lt === 'stop' || lt === 'stop_circle') return n;
+            }
+          } catch (_) {}
+        }
+      }
+      return null;
+    }
+
+    function findSend(editorEl) {
+      const all = walkDeep(d.body || d);
+      const isGoodBtn = (b) => {
+        if (!b || b.nodeType !== 1) return false;
+        if (!isVis(b, true) || isDisabled(b)) return false;
+        if (hasDisallowedAncestor(b, /^(?:NAV|ASIDE|HEADER|USER-QUERY|MODEL-RESPONSE)$/)) return false;
+        if (isInsideOverlayMenu(b)) return false;
+        if (b.getAttribute && ['menu', 'listbox'].indexOf(b.getAttribute('aria-haspopup') || '') >= 0) return false;
+        const vocab = [
+          (b.getAttribute && b.getAttribute('aria-label')) || '',
+          (b.getAttribute && b.getAttribute('title')) || '',
+          (b.getAttribute && b.getAttribute('mattooltip')) || '',
+          (b.getAttribute && (b.getAttribute('data-test-id') || b.getAttribute('data-testid'))) || '',
+          getCls(b)
+        ].join(' ');
+        if (NON_SEND_VOCAB_RE.test(vocab)) return false;
+        return true;
+      };
+
+      // Pass 1: explicit send/submit attributes, classes, or icon ligatures ("send", "arrow_upward", etc.)
+      for (let i = 0; i < all.length; i++) {
+        const n = all[i];
+        const tg = (n.tagName || '').toUpperCase();
+        const role = (n.getAttribute && n.getAttribute('role')) || '';
+        if (tg !== 'BUTTON' && role !== 'button') continue;
+        if (!isGoodBtn(n)) continue;
+        const vocab = [
+          (n.getAttribute && n.getAttribute('aria-label')) || '',
+          (n.getAttribute && n.getAttribute('title')) || '',
+          (n.getAttribute && n.getAttribute('mattooltip')) || '',
+          (n.getAttribute && (n.getAttribute('data-test-id') || n.getAttribute('data-testid'))) || '',
+          getCls(n)
+        ].join(' ');
+        if (/\b(?:send|submit)(?:-button|_button|\b)|发送|傳送|送信|提交|向\s*Gemini\s*提问/i.test(vocab)) {
+          return n;
+        }
+        if (typeof n.querySelectorAll === 'function') {
+          try {
+            const ic = n.querySelectorAll('mat-icon, .google-symbols, .material-symbols-outlined, .material-symbols-rounded, [fonticon], [data-mat-icon-name]');
+            for (let k = 0; k < ic.length; k++) {
+              const lt = String(
+                (ic[k].getAttribute && (ic[k].getAttribute('fonticon') || ic[k].getAttribute('data-mat-icon-name'))) ||
+                  ic[k].textContent ||
+                  ''
+              ).trim().toLowerCase();
+              if (SEND_LIGATURES.has(lt)) return n;
+            }
+          } catch (_) {}
+        }
+      }
+
+      // Pass 2: Composer rightmost enabled icon button after editor
+      const ed = editorEl || findEditor();
+      if (ed && readEditor(ed).length > 0) {
+        let box = null;
+        let cur = ed.parentElement || (ed.getRootNode && ed.getRootNode().host) || null;
+        for (let depth = 0; cur && cur.nodeType === 1 && depth < 8; depth++) {
+          const tg = (cur.tagName || '').toUpperCase();
+          if (tg === 'BODY' || tg === 'MAIN') break;
+          const sub = walkDeep(cur, 120);
+          if (sub.some((x) => /^(?:USER-QUERY|MODEL-RESPONSE)$/.test((x.tagName || '').toUpperCase()))) break;
+          const btnCnt = sub.filter((x) => (x.tagName || '').toUpperCase() === 'BUTTON').length;
+          if (btnCnt >= 2) {
+            box = cur;
+            if (/\b(?:text-input-field|input-area|composer)\b/i.test(getCls(cur)) || tg === 'INPUT-AREA-V2') break;
+          }
+          cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+        }
+        if (box) {
+          const subBtns = walkDeep(box, 160).filter((x) => {
+            const tg = (x.tagName || '').toUpperCase();
+            return (tg === 'BUTTON' || (x.getAttribute && x.getAttribute('role') === 'button')) && isGoodBtn(x);
+          });
+          const cands = [];
+          for (let i = 0; i < subBtns.length; i++) {
+            const b = subBtns[i];
+            const lines = extractCleanLines(b);
+            const lbl = lines.join(' ').replace(/[↑➤→⬆]/g, '').trim().toLowerCase();
+            if (lbl === '+' || CHAT_WORDS.has(lbl) || TASK_WORDS.has(lbl) || lbl.length > 6) continue;
+            let badLig = false;
+            if (typeof b.querySelectorAll === 'function') {
+              try {
+                const ic = b.querySelectorAll('mat-icon, .google-symbols, .material-symbols-outlined, .material-symbols-rounded');
+                for (let k = 0; k < ic.length; k++) {
+                  const lt = String(ic[k].textContent || '').trim().toLowerCase();
+                  if (BLOCKED_COMPOSER_LIGATURES.has(lt)) { badLig = true; break; }
+                }
+              } catch (_) {}
+            }
+            if (badLig) continue;
+            if (typeof ed.compareDocumentPosition === 'function') {
+              try {
+                if (ed.compareDocumentPosition(b) & 2) continue;
+              } catch (_) {}
+            }
+            cands.push(b);
+          }
+          if (cands.length > 0) return cands[cands.length - 1];
+        }
+      }
+      return null;
+    }
+
+    // --- Execute requested atomic step ---
+    if (step === 'prepare') {
+      closeMenus();
+      const ed = findEditor();
+      if (!ed) return { handled: true, ok: false, pendingComposer: true };
+      const all = walkDeep(d.body || d);
+      const hasAttach = all.some(
+        (n) => /\b(?:file-preview|xap-filed-upload-preview|attachment-preview)\b/i.test(getCls(n)) && isVis(n, true)
+      );
+      const draft = readEditor(ed);
+      const userTurns = all.filter((n) => /^(?:USER-QUERY)$/.test((n.tagName || '').toUpperCase()) || /\b(?:user-message|human-message)\b/i.test(getCls(n))).length;
+      const asstTurns = all.filter((n) => /^(?:MODEL-RESPONSE)$/.test((n.tagName || '').toUpperCase()) || /\bmodel-response\b/i.test(getCls(n))).length;
+      const sw = findModelSwitcher();
+      const md = findModeControls();
+      return {
+        handled: true,
+        ok: true,
+        hasDraft: draft.length > 0 || hasAttach,
+        url: String((w.location && w.location.href) || ''),
+        userTurns,
+        asstTurns,
+        currentModel: (sw && sw.label) || '',
+        currentMode: md.activeMode || ''
+      };
+    }
+
+    if (step === 'switch_mode') {
+      const want = String(args.mode || '').toLowerCase();
+      const md = findModeControls();
+      const targetEl = want === 'task' ? md.taskEl : md.chatEl;
+      if (!targetEl) {
+        return { handled: true, ok: false, reason: 'mode_controls_not_found', activeMode: md.activeMode };
+      }
+      if (md.activeMode === want) {
+        return { handled: true, ok: true, already: true, activeMode: md.activeMode };
+      }
+      const clickTarget =
+        args.retryAlt && targetEl.parentElement && (targetEl.parentElement.tagName || '').toUpperCase() !== 'DIV'
+          ? targetEl.parentElement
+          : targetEl;
+      fireSingleClick(clickTarget);
+      return { handled: true, ok: true, clicked: true, before: md.activeMode };
+    }
+
+    if (step === 'verify_mode') {
+      const md = findModeControls();
+      return { handled: true, activeMode: md.activeMode || '' };
+    }
+
+    if (step === 'check_or_open_model_menu') {
+      const sw = findModelSwitcher();
+      if (!sw || !sw.el) return { handled: true, ok: false, reason: 'model_switcher_not_found' };
+      const cur = sw.label || '';
+      const already = Boolean(args.targetModel && cur && scoreModel(cur, cur, args.targetModel) >= 60);
+      if (already && !args.forceOpen) {
+        return { handled: true, ok: true, already: true, currentModel: cur };
+      }
+      const existingRows = collectMenuRows(w.__gmahPreMenuEls || null, sw.el);
+      if (existingRows.length >= 2) {
+        return { handled: true, ok: true, menuAlreadyOpen: true, currentModel: cur };
+      }
+      w.__gmahPreMenuEls = new WeakSet(walkDeep(d.body || d).filter((n) => isVis(n, true)));
+      fireSingleClick(sw.el);
+      return { handled: true, ok: true, opened: true, currentModel: cur };
+    }
+
+    if (step === 'select_model_option') {
+      const sw = findModelSwitcher();
+      const rows = collectMenuRows(w.__gmahPreMenuEls || null, sw ? sw.el : null);
+      if (rows.length === 0) return { handled: true, ok: false, pending: true };
+      let best = null;
+      let bestSc = 0;
+      for (let i = 0; i < rows.length; i++) {
+        const sc = scoreModel(rows[i].title, rows[i].fullText, args.targetModel);
+        if (sc >= 60 && sc > bestSc) {
+          bestSc = sc;
+          best = rows[i];
+        }
+      }
+      if (!best) {
+        return {
+          handled: true,
+          ok: false,
+          reason: 'model_option_not_matched',
+          seenOptions: rows.map((r) => r.fullText).slice(0, 8)
+        };
+      }
+      fireSingleClick(best.el);
+      return { handled: true, ok: true, chosen: best.fullText, score: bestSc };
+    }
+
+    if (step === 'open_thinking_submenu') {
+      const sw = findModelSwitcher();
+      const rows = collectMenuRows(w.__gmahPreMenuEls || null, sw ? sw.el : null);
+      if (rows.length === 0) return { handled: true, ok: false, pending: true };
+      const trig = rows.find((r) => isThinkingMenuRow(r.title, r.fullText));
+      if (!trig) {
+        return {
+          handled: true,
+          ok: false,
+          reason: 'thinking_trigger_not_present',
+          seenOptions: rows.map((r) => r.fullText).slice(0, 8)
+        };
+      }
+      w.__gmahPreSubmenuEls = new WeakSet(walkDeep(d.body || d).filter((n) => isVis(n, true)));
+      if (args.useClick) {
+        try {
+          if (typeof w.KeyboardEvent === 'function') {
+            trig.el.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, which: 39, bubbles: true, cancelable: true, composed: true }));
+          }
+        } catch (_) {}
+        fireSingleClick(trig.el);
+      } else {
+        fireHoverOnly(trig.el);
+      }
+      return { handled: true, ok: true, triggerText: trig.fullText };
+    }
+
+    if (step === 'select_thinking_level') {
+      const wantLvl = String(args.thinkingLevel || '').toLowerCase();
+      const lvlRe =
+        wantLvl === 'low'
+          ? /^(?:low|低)(?:\b|\s|$)/i
+          : wantLvl === 'medium'
+            ? /^(?:medium|med|中|均衡|标准|標準)(?:\b|\s|$)/i
+            : /^(?:high|高)(?:\b|\s|$)/i;
+      const sw = findModelSwitcher();
+      const subRows = collectMenuRows(w.__gmahPreSubmenuEls || w.__gmahPreMenuEls || null, sw ? sw.el : null);
+      const hit = subRows.find(
+        (r) => !isThinkingMenuRow(r.title, r.fullText) && (lvlRe.test(r.title) || lvlRe.test(r.fullText))
+      );
+      if (!hit) return { handled: true, ok: false, pending: true, seenSubOptions: subRows.map((r) => r.title) };
+      fireSingleClick(hit.el);
+      return { handled: true, ok: true, chosen: hit.fullText };
+    }
+
+    if (step === 'close_menus') {
+      const closed = closeMenus();
+      const sw = findModelSwitcher();
+      return { handled: true, ok: true, closed, currentModel: (sw && sw.label) || '' };
+    }
+
+    if (step === 'write_editor') {
+      const ed = findEditor();
+      if (!ed) return { handled: true, ok: false, reason: 'editor_not_found' };
+      const val = typeof args.text === 'string' ? args.text : '';
+      const mode = args.mode || 'replace';
+      if (typeof ed.focus === 'function') {
+        try { ed.focus({ preventScroll: true }); } catch (_) { try { ed.focus(); } catch (_) {} }
+      }
+      const tg = (ed.tagName || '').toUpperCase();
+      if (tg === 'TEXTAREA' || tg === 'INPUT') {
+        const nextVal = mode === 'clear' ? '' : mode === 'append' ? `${String(ed.value || '').trim()} ${val.trim()}`.trim() : val;
+        try {
+          const proto = tg === 'TEXTAREA' ? w.HTMLTextAreaElement && w.HTMLTextAreaElement.prototype : w.HTMLInputElement && w.HTMLInputElement.prototype;
+          const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+          if (desc && typeof desc.set === 'function') desc.set.call(ed, nextVal);
+          else ed.value = nextVal;
+        } catch (_) { ed.value = nextVal; }
+        try {
+          if (typeof w.InputEvent === 'function') ed.dispatchEvent(new w.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: nextVal }));
+          if (typeof w.Event === 'function') ed.dispatchEvent(new w.Event('change', { bubbles: true }));
+        } catch (_) {}
+        return { handled: true, ok: true, length: readEditor(ed).length };
+      }
+
+      if (mode === 'clear') {
+        ed.textContent = '';
+        if (ed.classList && ed.classList.contains('ql-editor')) {
+          const p = d.createElement('p');
+          p.appendChild(d.createElement('br'));
+          ed.appendChild(p);
+          ed.classList.add('ql-blank');
+        }
+        try {
+          if (typeof w.InputEvent === 'function') ed.dispatchEvent(new w.InputEvent('input', { bubbles: true, composed: true, inputType: 'deleteContentBackward' }));
+        } catch (_) {}
+        return { handled: true, ok: true, length: 0 };
+      }
+
+      if (ed.classList && typeof ed.classList.remove === 'function') {
+        try { ed.classList.remove('ql-blank'); } catch (_) {}
+      }
+
+      if (mode === 'append') {
+        const beforeLen = readEditor(ed).length;
+        let ok = false;
+        try {
+          const range = d.createRange();
+          range.selectNodeContents(ed);
+          range.collapse(false);
+          const sel = w.getSelection();
+          if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+          ok = Boolean(d.execCommand('insertText', false, val));
+        } catch (_) { ok = false; }
+        if (!ok || readEditor(ed).length <= beforeLen) {
+          const container = ed.lastElementChild && ed.lastElementChild.tagName === 'P' ? ed.lastElementChild : ed;
+          container.appendChild(d.createTextNode(val));
+          try {
+            if (typeof w.InputEvent === 'function') {
+              ed.dispatchEvent(new w.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
+              ed.dispatchEvent(new w.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
+            }
+          } catch (_) {}
+        }
+        return { handled: true, ok: true, length: readEditor(ed).length };
+      }
+
+      // mode === 'replace'
+      w.__gmahPreMentionEls = new WeakSet(walkDeep(d.body || d).filter((n) => isVis(n, true)));
+      let inserted = false;
+      try {
+        const range = d.createRange();
+        range.selectNodeContents(ed);
+        const sel = w.getSelection();
+        if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+        inserted = Boolean(d.execCommand('insertText', false, val));
+      } catch (_) { inserted = false; }
+      if (!inserted || readEditor(ed) !== val.trim()) {
+        ed.textContent = '';
+        if (/\bql-editor\b/i.test(getCls(ed))) {
+          const p = d.createElement('p');
+          p.textContent = val;
+          ed.appendChild(p);
+        } else {
+          ed.textContent = val;
+        }
+        try {
+          if (typeof w.InputEvent === 'function') {
+            ed.dispatchEvent(new w.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
+            ed.dispatchEvent(new w.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
+          }
+          if (typeof w.Event === 'function') ed.dispatchEvent(new w.Event('change', { bubbles: true }));
+        } catch (_) {}
+      }
+      try {
+        const lastCh = val.slice(-1) || '@';
+        if (typeof w.KeyboardEvent === 'function') {
+          ed.dispatchEvent(new w.KeyboardEvent('keydown', { key: lastCh, bubbles: true, composed: true }));
+          ed.dispatchEvent(new w.KeyboardEvent('keyup', { key: lastCh, bubbles: true, composed: true }));
+        }
+      } catch (_) {}
+      return { handled: true, ok: true, length: readEditor(ed).length };
+    }
+
+    if (step === 'pick_mention') {
+      const targetNorm = String(args.mcpApp || '').trim().replace(/^@+/, '').toLowerCase();
+      const rows = collectMenuRows(w.__gmahPreMentionEls || null, null);
+      let best = null;
+      let bestSc = 0;
+      for (let i = 0; i < rows.length; i++) {
+        const clean = rows[i].fullText.replace(/^@+/, '').trim().toLowerCase();
+        if (clean === targetNorm || rows[i].title.replace(/^@+/, '').trim().toLowerCase() === targetNorm) {
+          best = rows[i];
+          bestSc = 100;
+          break;
+        }
+        if (clean.startsWith(targetNorm + ' ') || clean.startsWith(targetNorm + '·') || clean.startsWith(targetNorm + '-')) {
+          if (70 > bestSc) { best = rows[i]; bestSc = 70; }
+        }
+      }
+      if (!best) return { handled: true, ok: false, pending: true };
+      fireSingleClick(best.el);
+      return { handled: true, ok: true, chosen: best.fullText };
+    }
+
+    if (step === 'click_send') {
+      closeMenus();
+      const ed = findEditor();
+      const curLen = readEditor(ed).length;
+      const btn = findSend(ed);
+      if (!btn) {
+        if (args.allowEnterFallback && ed) {
+          const keyOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
+          for (const kt of ['keydown', 'keypress', 'keyup']) {
+            try { if (typeof w.KeyboardEvent === 'function') ed.dispatchEvent(new w.KeyboardEvent(kt, keyOpts)); } catch (_) {}
+          }
+          return { handled: true, ok: true, method: 'enter_key', editorLen: curLen };
+        }
+        return { handled: true, ok: false, pending: true, editorLen: curLen };
+      }
+      const aria = (btn.getAttribute && (btn.getAttribute('aria-label') || btn.getAttribute('data-test-id'))) || getCls(btn).slice(0, 24) || 'send-btn';
+      fireSingleClick(btn);
+      return { handled: true, ok: true, method: `click:${aria}`, editorLen: curLen };
+    }
+
+    if (step === 'check_submitted') {
+      const ed = findEditor();
+      const remLen = readEditor(ed).length;
+      const all = walkDeep(d.body || d);
+      const userTurns = all.filter((n) => /^(?:USER-QUERY)$/.test((n.tagName || '').toUpperCase()) || /\b(?:user-message|human-message)\b/i.test(getCls(n))).length;
+      const asstTurns = all.filter((n) => /^(?:MODEL-RESPONSE)$/.test((n.tagName || '').toUpperCase()) || /\bmodel-response\b/i.test(getCls(n))).length;
+      const curUrl = String((w.location && w.location.href) || '');
+      const urlMoved = Boolean(
+        curUrl &&
+          curUrl !== args.preUrl &&
+          !/\/(?:u\/\d+\/)?app\/?(?:\?|#|$)/i.test(curUrl)
+      );
+      const liveStop = Boolean(findLiveStop());
+      const clearedAfterWrite = Boolean(args.wroteNonEmpty && remLen === 0);
+      const submitted = Boolean(
+        urlMoved ||
+          userTurns > Number(args.userTurnsBefore || 0) ||
+          asstTurns > Number(args.asstTurnsBefore || 0) ||
+          liveStop ||
+          clearedAfterWrite
+      );
+      return {
+        handled: true,
+        submitted,
+        url: curUrl,
+        remLen,
+        userTurns,
+        asstTurns,
+        liveStop
+      };
+    }
+
+    return { handled: false };
   }
 
   function detectPlatformTag() {
@@ -400,6 +1573,257 @@
       }
     }
 
+    function execMainWorldStep(tabId, step, stepArgs) {
+      return new Promise((resolve) => {
+        if (!api || !api.scripting || typeof api.scripting.executeScript !== 'function' || typeof tabId !== 'number') {
+          resolve(null);
+          return;
+        }
+        let settled = false;
+        const tid = timers.setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            resolve(null);
+          }
+        }, 3000);
+        try {
+          const res = api.scripting.executeScript(
+            {
+              target: { tabId },
+              world: 'MAIN',
+              func: mainWorldDispatchStep,
+              args: [step, stepArgs || {}]
+            },
+            (results) => {
+              void (api.runtime && api.runtime.lastError);
+              if (!settled) {
+                settled = true;
+                timers.clearTimeout(tid);
+                const out = Array.isArray(results) && results[0] ? results[0].result : null;
+                resolve(out && out.handled ? out : null);
+              }
+            }
+          );
+          if (res && typeof res.catch === 'function') {
+            res.catch(() => {
+              if (!settled) {
+                settled = true;
+                timers.clearTimeout(tid);
+                resolve(null);
+              }
+            });
+          }
+        } catch (_) {
+          if (!settled) {
+            settled = true;
+            timers.clearTimeout(tid);
+            resolve(null);
+          }
+        }
+      });
+    }
+
+    /**
+     * Drives full Mode (Chat/Task) -> Model (Carbon/Neon/Hydrogen/Auto) -> Thinking Level (Low/Medium/High)
+     * -> @MCP Mention -> Prompt Fill -> ↑ Send directly from Service Worker unthrottled timers + single-shot MAIN world.
+     * Returns null if scripting.executeScript is a no-op stub (e.g. unit test mocks) so content-script fallback runs.
+     */
+    async function orchestrateMainWorldDispatch(tabId, dispatchPayload, execSpec) {
+      let prep = null;
+      for (let i = 0; i < 25; i++) {
+        prep = await execMainWorldStep(tabId, 'prepare', {});
+        if (!prep) return null; // scripting stub in mock tests -> fallback to bridge_content
+        if (prep.ok) break;
+        await waitMs(140);
+      }
+      if (!prep || !prep.ok) {
+        return { accepted: false, error: '未找到 Gemini 输入框（请确认已登录 gemini.google.com）' };
+      }
+      if (prep.hasDraft) {
+        return { accepted: false, error: '当前标签页含有用户未发送草稿，已跳过以保护草稿' };
+      }
+
+      const trace = [];
+
+      // 1. Switch Mode (Chat / Task)
+      if (execSpec.mode) {
+        const m1 = await execMainWorldStep(tabId, 'switch_mode', { mode: execSpec.mode, retryAlt: false });
+        if (m1 && m1.already) {
+          trace.push(`模式=${execSpec.mode}(已就绪)`);
+        } else if (m1 && m1.clicked) {
+          await waitMs(220);
+          let mv = await execMainWorldStep(tabId, 'verify_mode', {});
+          if (!mv || mv.activeMode !== execSpec.mode) {
+            await execMainWorldStep(tabId, 'switch_mode', { mode: execSpec.mode, retryAlt: true });
+            await waitMs(220);
+            mv = await execMainWorldStep(tabId, 'verify_mode', {});
+          }
+          trace.push(`模式=${m1.before || '?'}->${(mv && mv.activeMode) || execSpec.mode}`);
+        } else {
+          trace.push(`模式=${execSpec.mode}(页面无切换栏)`);
+        }
+      }
+
+      // 2. Switch Model (Carbon / Neon / Hydrogen / Auto / Pro / Thinking / Fast)
+      if (execSpec.model) {
+        const mo = await execMainWorldStep(tabId, 'check_or_open_model_menu', {
+          targetModel: execSpec.model,
+          forceOpen: false
+        });
+        if (mo && mo.already) {
+          trace.push(`模型=${mo.currentModel}(已匹配${execSpec.model})`);
+        } else if (mo && mo.ok) {
+          let picked = null;
+          for (let i = 0; i < 9; i++) {
+            await waitMs(130);
+            picked = await execMainWorldStep(tabId, 'select_model_option', { targetModel: execSpec.model });
+            if (!picked || !picked.pending) break;
+          }
+          if (picked && picked.ok) {
+            await waitMs(260);
+            const afterClose = await execMainWorldStep(tabId, 'close_menus', {});
+            trace.push(`模型=${mo.currentModel || '?'}->${(afterClose && afterClose.currentModel) || picked.chosen}`);
+          } else {
+            await execMainWorldStep(tabId, 'close_menus', {});
+            trace.push(`模型未匹配(${execSpec.model})`);
+          }
+        }
+      }
+
+      // 3. Switch Thinking Level (Low / Medium / High)
+      if (execSpec.thinkingLevel) {
+        const openForThink = await execMainWorldStep(tabId, 'check_or_open_model_menu', {
+          targetModel: '',
+          forceOpen: true
+        });
+        if (openForThink && openForThink.ok) {
+          let trigRes = null;
+          for (let i = 0; i < 8; i++) {
+            await waitMs(130);
+            trigRes = await execMainWorldStep(tabId, 'open_thinking_submenu', { useClick: false });
+            if (!trigRes || !trigRes.pending) break;
+          }
+          if (trigRes && trigRes.ok) {
+            let lvlRes = null;
+            for (let i = 0; i < 3; i++) {
+              await waitMs(140);
+              lvlRes = await execMainWorldStep(tabId, 'select_thinking_level', {
+                thinkingLevel: execSpec.thinkingLevel
+              });
+              if (lvlRes && lvlRes.ok) break;
+            }
+            if (!lvlRes || !lvlRes.ok) {
+              await execMainWorldStep(tabId, 'open_thinking_submenu', { useClick: true });
+              for (let i = 0; i < 5; i++) {
+                await waitMs(140);
+                lvlRes = await execMainWorldStep(tabId, 'select_thinking_level', {
+                  thinkingLevel: execSpec.thinkingLevel
+                });
+                if (lvlRes && lvlRes.ok) break;
+              }
+            }
+            await waitMs(180);
+            await execMainWorldStep(tabId, 'close_menus', {});
+            trace.push(
+              lvlRes && lvlRes.ok
+                ? `思考档位=${execSpec.thinkingLevel}(已选)`
+                : `思考档位=${execSpec.thinkingLevel}(子菜单未命中)`
+            );
+          } else {
+            await execMainWorldStep(tabId, 'close_menus', {});
+            trace.push(`思考档位=${execSpec.thinkingLevel}(当前模型无此菜单)`);
+          }
+        }
+      }
+
+      await execMainWorldStep(tabId, 'close_menus', {});
+
+      // Re-snapshot turn baseline after mode/model switch before typing prompt
+      const preSendSnap = (await execMainWorldStep(tabId, 'prepare', {})) || prep;
+      const mcpApp = String(dispatchPayload.mcp_app || '').trim().replace(/^@+/, '');
+      const useMention = dispatchPayload.use_mention !== false && Boolean(mcpApp);
+      const promptText = String(dispatchPayload.prompt || '').trim();
+      let mentionSelected = false;
+      let wroteLen = 0;
+
+      // 4. Write @MCP mention + Prompt
+      if (useMention) {
+        await execMainWorldStep(tabId, 'write_editor', { text: `@${mcpApp}`, mode: 'replace' });
+        let mPick = null;
+        for (let i = 0; i < 8; i++) {
+          await waitMs(110);
+          mPick = await execMainWorldStep(tabId, 'pick_mention', { mcpApp });
+          if (mPick && mPick.ok) break;
+        }
+        if (mPick && mPick.ok) {
+          mentionSelected = true;
+          await waitMs(150);
+          const wApp = await execMainWorldStep(tabId, 'write_editor', { text: ` ${promptText}`, mode: 'append' });
+          wroteLen = (wApp && wApp.length) || 0;
+        } else {
+          const wFull = await execMainWorldStep(tabId, 'write_editor', {
+            text: `@${mcpApp} ${promptText}`,
+            mode: 'replace'
+          });
+          wroteLen = (wFull && wFull.length) || 0;
+        }
+      } else {
+        const wPlain = await execMainWorldStep(tabId, 'write_editor', { text: promptText, mode: 'replace' });
+        wroteLen = (wPlain && wPlain.length) || 0;
+      }
+
+      if (wroteLen === 0) {
+        return { accepted: false, error: `未能将任务文本写入输入框 (${trace.join(' · ')})` };
+      }
+
+      // 5. Click ↑ Send button & confirm genuine submission
+      await waitMs(100);
+      let sendRes = null;
+      for (let i = 0; i < 16; i++) {
+        sendRes = await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: i === 15 });
+        if (sendRes && sendRes.ok) break;
+        await waitMs(120);
+      }
+
+      let confirmed = false;
+      let finalUrl = preSendSnap.url || '';
+      for (let step = 0; step < 12; step++) {
+        await waitMs(160);
+        const chk = await execMainWorldStep(tabId, 'check_submitted', {
+          preUrl: preSendSnap.url || '',
+          userTurnsBefore: preSendSnap.userTurns || 0,
+          asstTurnsBefore: preSendSnap.asstTurns || 0,
+          wroteNonEmpty: true
+        });
+        if (chk) finalUrl = chk.url || finalUrl;
+        if (chk && chk.submitted) {
+          confirmed = true;
+          break;
+        }
+        if (step === 3 || step === 7) {
+          await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: step === 7 });
+        }
+      }
+
+      if (!confirmed) {
+        await execMainWorldStep(tabId, 'write_editor', { text: '', mode: 'clear' });
+        return {
+          accepted: false,
+          error: `消息已写入但发送未生效（${trace.join(' · ')} · send=${(sendRes && sendRes.method) || 'none'}）`
+        };
+      }
+
+      if (sendRes && sendRes.method) trace.push(`发送=${sendRes.method}`);
+      return {
+        accepted: true,
+        handledByMainWorld: true,
+        mentionChipSelected: mentionSelected,
+        baselineTurnCount: preSendSnap.asstTurns || 0,
+        conversationUrl: finalUrl,
+        uiTrace: trace.join(' · ')
+      };
+    }
+
     async function collectLiveGeminiTabs() {
       const rawTabs = await queryGeminiTabs();
       const probed = await Promise.all(rawTabs.map((t) => probeSingleTab(t)));
@@ -681,6 +2105,22 @@
         };
       }
 
+      const execSpec =
+        D && typeof D.parseDispatchExecutionSpec === 'function'
+          ? D.parseDispatchExecutionSpec({
+              mode: params.mode,
+              model: params.model,
+              thinking_level: params.thinking_level,
+              fallbackMode: settings.omniDefaultMode,
+              fallbackModel: settings.omniDefaultModel,
+              fallbackThinkingLevel: settings.omniDefaultThinkingLevel
+            })
+          : {
+              mode: String(params.mode || '').trim().toLowerCase(),
+              model: String(params.model || '').trim(),
+              thinkingLevel: String(params.thinking_level || '').trim().toLowerCase()
+            };
+
       let targetTabId = 0;
       const requestedTabId = Number(params.tab_id) || 0;
 
@@ -701,14 +2141,15 @@
         targetTabId = hit.tab_id;
       } else {
         if (!params.new_tab) {
-          // Prefer a fresh /app landing idle tab first, then any idle draft-free tab
+          // Prefer a fresh /app landing idle tab first; when Chat/Task mode switch is requested,
+          // ONLY reuse a landing tab (existing /app/<id> conversations no longer display mode pills).
           const idleTabs = tabs.filter(
             (t) => !t.busy && !t.has_draft && !t.breaker_tripped && !reservedTabs.has(t.tab_id)
           );
           const landing = idleTabs.find((t) => t.conversation_id === 'landing');
           if (landing) {
             targetTabId = landing.tab_id;
-          } else if (idleTabs.length > 0) {
+          } else if (idleTabs.length > 0 && !execSpec.mode) {
             targetTabId = idleTabs[0].tab_id;
           }
         }
@@ -748,6 +2189,21 @@
           default_model: settings.omniDefaultModel || '',
           default_thinking_level: settings.omniDefaultThinkingLevel || ''
         });
+
+        const mwOutcome = await orchestrateMainWorldDispatch(targetTabId, dispatchPayload, execSpec);
+        if (mwOutcome && !mwOutcome.accepted) {
+          reservedTabs.delete(targetTabId);
+          taskToTab.delete(taskId);
+          if (taskToTab.size === 0) stopActiveTaskWatchdog();
+          return { accepted: false, error: mwOutcome.error || '页面主世界提交失败' };
+        }
+        if (mwOutcome && mwOutcome.handledByMainWorld) {
+          dispatchPayload.already_submitted_in_main_world = true;
+          dispatchPayload.baseline_turn_count = mwOutcome.baselineTurnCount || 0;
+          dispatchPayload.mention_chip_selected = Boolean(mwOutcome.mentionChipSelected);
+          dispatchPayload.ui_trace = mwOutcome.uiTrace || '';
+        }
+
         const resp = await sendTabMessage(
           targetTabId,
           { type: 'GMAH_OMNI_DISPATCH', params: dispatchPayload },
@@ -1254,6 +2710,7 @@
 
   const api = {
     createOmniBgBridge,
+    mainWorldDispatchStep,
     buildWsEndpoint,
     isLoopbackUrl
   };

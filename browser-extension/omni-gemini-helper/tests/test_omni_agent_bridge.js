@@ -3,7 +3,7 @@
 const assert = require('assert');
 const D = require('../defaults.js');
 const { createOmniContentBridge, findMentionOption } = require('../bridge_content.js');
-const { createOmniBgBridge, buildWsEndpoint } = require('../bridge_bg.js');
+const { createOmniBgBridge, mainWorldDispatchStep, buildWsEndpoint } = require('../bridge_bg.js');
 
 function makeSimpleElement(tag, props) {
   const attrs = new Map();
@@ -1090,6 +1090,284 @@ function runTests(test) {
     assert.strictEqual(completed.response_text, 'pong', 'must strip "Gemini said" accessibility prefix cleanly');
     assert.strictEqual(probeResp && probeResp.status && probeResp.status.busy, false, 'tab status must immediately clear busy=false');
     bridge.destroy();
+  });
+
+  test('Service Worker MAIN-world orchestrator (v2.3.4): zero double-click toggle, strips mat-icon ligatures ("check"/"arrow_right"), DOM-diff discovers custom Gemini 4 menus, switches Chat->Task + Carbon->Hydrogen + Thinking Medium, and submits', async () => {
+    let activeMode = 'chat';
+    let activeModel = 'Carbon';
+    let activeThinking = 'low';
+    let modelMenuOpen = false;
+    let thinkingFlyoutOpen = false;
+    let modelTriggerClickCount = 0;
+    let submittedText = '';
+
+    const rootBody = makeSimpleElement('BODY', {});
+
+    // Deeply nested (5 levels!) Chat / Task pills styled only via backgroundColor contrast (no aria-pressed!)
+    const modeOuter = makeSimpleElement('DIV', { className: 'gds-mode-pill-bar' });
+    const chatWrap = makeSimpleElement('DIV', {});
+    const taskWrap = makeSimpleElement('DIV', {});
+    const chatBtn = makeSimpleElement('BUTTON', {
+      textContent: 'Chat',
+      innerText: 'Chat',
+      __bg: 'rgb(255, 255, 255)',
+      onclick() {
+        activeMode = 'chat';
+        chatBtn.__bg = 'rgb(255, 255, 255)';
+        taskBtn.__bg = 'rgba(0, 0, 0, 0)';
+      }
+    });
+    const taskBtn = makeSimpleElement('BUTTON', {
+      textContent: 'Task',
+      innerText: 'Task',
+      __bg: 'rgba(0, 0, 0, 0)',
+      onclick() {
+        activeMode = 'task';
+        taskBtn.__bg = 'rgb(255, 255, 255)';
+        chatBtn.__bg = 'rgba(0, 0, 0, 0)';
+      }
+    });
+    chatWrap.appendChild(chatBtn);
+    taskWrap.appendChild(taskBtn);
+    modeOuter.appendChild(chatWrap);
+    modeOuter.appendChild(taskWrap);
+
+    // Composer with Carbon ^ button that TOGGLES open/closed on every click (catches any double-click bug!)
+    const composer = makeSimpleElement('DIV', { className: 'text-input-field' });
+    const editor = makeSimpleElement('DIV', {
+      className: 'ql-editor',
+      attrs: { contenteditable: 'true', role: 'textbox' }
+    });
+    const chevronIcon = makeSimpleElement('MAT-ICON', { className: 'google-symbols', textContent: 'keyboard_arrow_up' });
+    const modelLabelSpan = makeSimpleElement('SPAN', { textContent: 'Carbon', innerText: 'Carbon' });
+    const switcherBtn = makeSimpleElement('BUTTON', {
+      className: 'input-area-switch',
+      onclick() {
+        modelTriggerClickCount += 1;
+        modelMenuOpen = !modelMenuOpen;
+        if (!modelMenuOpen) thinkingFlyoutOpen = false;
+      }
+    });
+    switcherBtn.appendChild(modelLabelSpan);
+    switcherBtn.appendChild(chevronIcon);
+
+    const upIcon = makeSimpleElement('SPAN', { className: 'google-symbols', textContent: 'arrow_upward' });
+    const sendBtn = makeSimpleElement('BUTTON', {
+      className: 'gds-submit-circle',
+      onclick() {
+        submittedText = editor.textContent;
+        editor.textContent = '';
+        editor.innerText = '';
+        mockWin.location.href = 'https://gemini.google.com/app/g4_mw_99';
+      }
+    });
+    sendBtn.appendChild(upIcon);
+    sendBtn.querySelectorAll = () => [upIcon];
+    switcherBtn.querySelectorAll = () => [chevronIcon];
+
+    composer.appendChild(editor);
+    composer.appendChild(switcherBtn);
+    composer.appendChild(sendBtn);
+
+    // Custom popover WITHOUT .cdk-overlay-pane or [role="menu"] (only discoverable via Pre/Post Click DOM Diff!),
+    // AND every row contains <mat-icon class="google-symbols">check</mat-icon> or "arrow_right" ligatures!
+    const customPopover = makeSimpleElement('DIV', { className: 'gds-floating-card' });
+    const makeMenuRow = (iconLig, line1, line2, onSelect) => {
+      const row = makeSimpleElement('BUTTON', { onclick: onSelect });
+      if (iconLig) {
+        row.appendChild(makeSimpleElement('MAT-ICON', { className: 'google-symbols', textContent: iconLig }));
+      }
+      row.appendChild(makeSimpleElement('DIV', { textContent: line1, innerText: line1 }));
+      if (line2) row.appendChild(makeSimpleElement('DIV', { textContent: line2, innerText: line2 }));
+      row.textContent = `${iconLig || ''} ${line1} ${line2 || ''}`.trim();
+      row.innerText = `${iconLig ? iconLig + '\n' : ''}${line1}${line2 ? '\n' + line2 : ''}`;
+      return row;
+    };
+
+    const rowHydrogen = makeMenuRow('', 'Everyday help', '4 Hydrogen', () => {
+      activeModel = 'Hydrogen';
+      modelLabelSpan.textContent = 'Hydrogen';
+      modelLabelSpan.innerText = 'Hydrogen';
+      modelMenuOpen = false;
+      thinkingFlyoutOpen = false;
+    });
+    const rowCarbon = makeMenuRow('check', 'Code & complex work', '4 Carbon', () => {
+      activeModel = 'Carbon';
+      modelLabelSpan.textContent = 'Carbon';
+      modelLabelSpan.innerText = 'Carbon';
+      modelMenuOpen = false;
+      thinkingFlyoutOpen = false;
+    });
+    const rowThinkingTrigger = makeMenuRow('arrow_right', 'Thinking level', '', () => {
+      thinkingFlyoutOpen = true;
+    });
+    // Also open flyout on hover (mouseenter/pointerenter)!
+    const origDispatch = rowThinkingTrigger.dispatchEvent;
+    rowThinkingTrigger.dispatchEvent = (ev) => {
+      if (ev && (ev.type === 'mouseenter' || ev.type === 'pointerenter' || ev.type === 'mouseover')) {
+        thinkingFlyoutOpen = true;
+      }
+      return origDispatch(ev);
+    };
+
+    const flyoutCard = makeSimpleElement('DIV', { className: 'gds-thinking-flyout' });
+    const rowLow = makeMenuRow('check', 'Low', 'Fast and efficient', () => {
+      activeThinking = 'low';
+      modelMenuOpen = false;
+      thinkingFlyoutOpen = false;
+    });
+    const rowMedium = makeMenuRow('', 'Medium', 'Balanced depth', () => {
+      activeThinking = 'medium';
+      modelMenuOpen = false;
+      thinkingFlyoutOpen = false;
+    });
+    flyoutCard.appendChild(rowLow);
+    flyoutCard.appendChild(rowMedium);
+
+    customPopover.appendChild(rowHydrogen);
+    customPopover.appendChild(rowCarbon);
+    customPopover.appendChild(rowThinkingTrigger);
+
+    rootBody.appendChild(composer);
+    rootBody.appendChild(modeOuter);
+    rootBody.appendChild(customPopover);
+    rootBody.appendChild(flyoutCard);
+
+    const isInClosedPopover = (el) => {
+      let cur = el;
+      while (cur) {
+        if (cur === customPopover && !modelMenuOpen) return true;
+        if (cur === flyoutCard && !thinkingFlyoutOpen) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+
+    const mockDoc = {
+      nodeType: 9,
+      body: rootBody,
+      createElement: (t) => makeSimpleElement(t),
+      createTextNode: (txt) => ({ nodeType: 3, nodeValue: txt, textContent: txt }),
+      createRange: () => ({ selectNodeContents() {}, collapse() {} }),
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'insertText') {
+          editor.textContent = val;
+          editor.innerText = val;
+          return true;
+        }
+        return false;
+      }
+    };
+    const mockWin = {
+      location: { href: 'https://gemini.google.com/app', hostname: 'gemini.google.com' },
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+      getComputedStyle: (el) => ({
+        display: isInClosedPopover(el) ? 'none' : 'block',
+        visibility: 'visible',
+        opacity: '1',
+        backgroundColor: (el && el.__bg) || 'rgba(0, 0, 0, 0)'
+      })
+    };
+
+    // Wire mock chrome.scripting.executeScript so bridge_bg runs mainWorldDispatchStep directly!
+    const tabObj = {
+      id: 77,
+      windowId: 1,
+      url: 'https://gemini.google.com/app',
+      title: 'Gemini',
+      active: false,
+      status: 'complete'
+    };
+    let watchHandoffParams = null;
+    const mockChrome = {
+      runtime: { lastError: null },
+      storage: {
+        local: {
+          get(_k, cb) {
+            cb({
+              [D.STORAGE_KEY]: D.mergeSettings({
+                omniBridgeEnabled: true,
+                omniToken: 'tok_mw',
+                omniDefaultMcpApp: ''
+              })
+            });
+          },
+          set(_p, cb) { if (cb) cb(); }
+        }
+      },
+      scripting: {
+        insertCSS(_o, cb) { if (cb) cb(); },
+        executeScript(opts, cb) {
+          if (opts && opts.func === mainWorldDispatchStep) {
+            const res = mainWorldDispatchStep(opts.args[0], opts.args[1], mockDoc, mockWin);
+            if (cb) cb([{ result: res }]);
+            return;
+          }
+          if (cb) cb([{ result: { ok: true } }]);
+        }
+      },
+      tabs: {
+        query(_q, cb) { cb([tabObj]); },
+        get(_id, cb) { cb(tabObj); },
+        sendMessage(_id, msg, cb) {
+          if (msg.type === 'GMAH_OMNI_TAB_PROBE') {
+            cb({
+              ok: true,
+              status: {
+                url: mockWin.location.href,
+                conversation_id: 'landing',
+                busy: false,
+                has_draft: false,
+                detected_mode: activeMode,
+                detected_model: activeModel
+              }
+            });
+            return;
+          }
+          if (msg.type === 'GMAH_OMNI_DISPATCH') {
+            watchHandoffParams = msg.params;
+            cb({
+              accepted: true,
+              state: 'running',
+              conversation_id: 'chat:g4_mw_99',
+              conversation_url: mockWin.location.href
+            });
+            return;
+          }
+          cb({ ok: true });
+        }
+      }
+    };
+
+    const bgBridge = createOmniBgBridge({
+      chromeApi: mockChrome,
+      staggerMs: 0,
+      timers: {
+        setTimeout: (fn, ms) => setTimeout(fn, Math.min(Number(ms) || 0, 5)),
+        clearTimeout: (id) => clearTimeout(id),
+        setInterval: (fn, ms) => setInterval(fn, Math.max(Number(ms) || 50, 50)),
+        clearInterval: (id) => clearInterval(id)
+      }
+    });
+
+    const outcome = await bgBridge.allocateAndDispatch({
+      task_id: 'gwt_mw_full',
+      mode: 'task',
+      model: 'Fast',
+      thinking_level: 'medium',
+      use_mention: false,
+      prompt: 'pong-mw-test'
+    });
+
+    assert.strictEqual(outcome.accepted, true, `expected accepted=true, got: ${JSON.stringify(outcome)}`);
+    assert.strictEqual(activeMode, 'task', 'must switch Chat -> Task pill via visual background contrast');
+    assert.strictEqual(activeModel, 'Hydrogen', 'must switch Carbon -> 4 Hydrogen when model="Fast" without double-click closing menu');
+    assert.strictEqual(activeThinking, 'medium', 'must hover Thinking level and select Medium');
+    assert.strictEqual(submittedText, 'pong-mw-test', 'must fill prompt and click arrow_upward ↑ send button');
+    assert.strictEqual(modelTriggerClickCount, 2, 'must click model trigger once for model switch and once for thinking level (zero double-clicks!)');
+    assert.ok(watchHandoffParams && watchHandoffParams.already_submitted_in_main_world === true);
+    assert.ok(watchHandoffParams.ui_trace.includes('Hydrogen') && watchHandoffParams.ui_trace.includes('medium'));
+    bgBridge.destroy();
   });
 }
 
