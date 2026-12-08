@@ -166,6 +166,10 @@ make build
 make build-all
 ```
 
+## Community
+
+- [LINUX DO](https://linux.do/): Welcome to share your experience, report issues, and suggest improvements.
+
 ## License
 
 The Hub and Agent binaries are licensed under **GNU AGPL-3.0-or-later** (incorporating and modifying `runabout`, Copyright (C) 2026 noir017; set `server.source_url` to your corresponding source repository when operating a modified network service). The companion Chrome extension under `browser-extension/omni-gemini-helper` is licensed under the **MIT License**.

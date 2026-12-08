@@ -256,6 +256,10 @@ make build
 make build-all
 ```
 
+## 社区
+
+- [LINUX DO](https://linux.do/)：欢迎在社区交流使用体验、反馈问题与提出改进建议。
+
 ## 安全边界与开源许可
 
 - **目录沙箱 vs. 终端命令边界**：所有原生文件工具（`read` / `apply_patch` / `search` / `glob`）均通过 Go `os.Root` 严格限制在 `--allow-dir` 目录内，阻断 `../` 与符号链接/重解析点逃逸；但 `--allow-exec` 一旦开启，终端命令即拥有启动 Agent 的本地操作系统用户权限，请仅在非管理员账户下对可信客户端开启。
