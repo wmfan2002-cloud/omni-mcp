@@ -1369,6 +1369,319 @@ function runTests(test) {
     assert.ok(watchHandoffParams.ui_trace.includes('Hydrogen') && watchHandoffParams.ui_trace.includes('medium'));
     bgBridge.destroy();
   });
+
+  test('v2.3.5 regression: rejects Dictate (^⇧D) mic button, submits via Enter/paste when unfocused, and avoids 0ms close-menu re-toggle across consecutive dispatches', async () => {
+    let activeMode = 'chat';
+    let activeModel = 'Carbon';
+    let activeThinking = 'low';
+    let popoverOpen = false;
+    let popoverFadingOut = false;
+    let flyoutOpen = false;
+    let dictateClicks = 0;
+    let sendBtnEnabled = false;
+    let submittedVia = '';
+    let submittedPrompt = '';
+
+    const rootBody = makeSimpleElement('BODY', {});
+    const modeBar = makeSimpleElement('DIV', { className: 'composer-mode-bar' });
+    const chatBtn = makeSimpleElement('BUTTON', {
+      textContent: 'Chat',
+      innerText: 'Chat',
+      onclick() {
+        activeMode = 'chat';
+        chatBtn.__bg = 'rgb(255, 255, 255)';
+        taskBtn.__bg = 'rgba(0, 0, 0, 0)';
+      }
+    });
+    chatBtn.__bg = 'rgb(255, 255, 255)';
+    const taskBtn = makeSimpleElement('BUTTON', {
+      textContent: 'Task',
+      innerText: 'Task',
+      onclick() {
+        activeMode = 'task';
+        taskBtn.__bg = 'rgb(255, 255, 255)';
+        chatBtn.__bg = 'rgba(0, 0, 0, 0)';
+      }
+    });
+    taskBtn.__bg = 'rgba(0, 0, 0, 0)';
+    modeBar.appendChild(chatBtn);
+    modeBar.appendChild(taskBtn);
+
+    const composer = makeSimpleElement('DIV', { className: 'text-input-field composer' });
+    const plusBtn = makeSimpleElement('BUTTON', { attrs: { 'aria-label': 'Open upload file menu' }, textContent: '+' });
+    const editor = makeSimpleElement('DIV', {
+      className: 'ql-editor textarea new-input-ui',
+      attrs: { contenteditable: 'true', role: 'textbox' }
+    });
+    // Simulate Quill keyboard Enter handler when Send button hasn't yet enabled
+    const origDispatch = editor.dispatchEvent.bind(editor);
+    editor.dispatchEvent = (ev) => {
+      origDispatch(ev);
+      if (ev && ev.type === 'keydown' && (ev.key === 'Enter' || ev.keyCode === 13)) {
+        const childTxt = editor.children.map((c) => c.innerText || c.textContent || '').join('\n');
+        const txt = String(editor.innerText || editor.textContent || childTxt || '').trim();
+        if (txt) {
+          submittedPrompt = txt;
+          submittedVia = 'enter';
+          editor.textContent = '';
+          editor.innerText = '';
+          editor.children.length = 0;
+          mockWin.location.href = `https://gemini.google.com/app/conv_${Date.now()}`;
+        }
+      }
+      return true;
+    };
+
+    const modelBtn = makeSimpleElement('BUTTON', {
+      className: 'gds-mode-switch-button',
+      innerText: 'Carbon',
+      textContent: 'Carbon',
+      onclick() {
+        popoverFadingOut = false;
+        popoverOpen = !popoverOpen;
+        if (!popoverOpen) flyoutOpen = false;
+      }
+    });
+    const modelLabelSpan = makeSimpleElement('SPAN', { textContent: 'Carbon', innerText: 'Carbon' });
+    const chevron = makeSimpleElement('SPAN', { className: 'google-symbols', textContent: 'keyboard_arrow_down' });
+    modelBtn.appendChild(modelLabelSpan);
+    modelBtn.appendChild(chevron);
+
+    // Real Gemini 4 microphone button: aria-label="Dictate (^⇧D)" with inline SVG (NOT mat-icon "mic"!)
+    const dictateBtn = makeSimpleElement('BUTTON', {
+      className: 'speech-dictation-mic-button',
+      attrs: { 'aria-label': 'Dictate (^⇧D)' },
+      onclick() {
+        dictateClicks += 1;
+      }
+    });
+    const sendBtn = makeSimpleElement('BUTTON', {
+      className: 'send-button',
+      attrs: { 'aria-label': 'Send message', 'aria-disabled': 'true' },
+      onclick() {
+        if (!sendBtnEnabled) return;
+        submittedPrompt = String(editor.innerText || editor.textContent || '').trim();
+        submittedVia = 'send_btn';
+        editor.textContent = '';
+        editor.innerText = '';
+        mockWin.location.href = `https://gemini.google.com/app/conv_${Date.now()}`;
+      }
+    });
+    composer.appendChild(plusBtn);
+    composer.appendChild(editor);
+    composer.appendChild(modelBtn);
+    composer.appendChild(dictateBtn);
+    composer.appendChild(sendBtn);
+
+    // Custom popover without cdk-overlay-pane; Hydrogen has NO Thinking level trigger!
+    // Also simulates Angular Material's delayed close animation on Escape (stays visible during 0ms sync check, closes asynchronously).
+    const popoverCard = makeSimpleElement('DIV', { className: 'gds-floating-card' });
+    const rowHydrogen = makeSimpleElement('DIV', {
+      attrs: { tabindex: '0' },
+      onclick() {
+        activeModel = 'Hydrogen';
+        modelLabelSpan.innerText = 'Hydrogen';
+        modelLabelSpan.textContent = 'Hydrogen';
+        popoverOpen = false;
+        flyoutOpen = false;
+      }
+    });
+    rowHydrogen.appendChild(makeSimpleElement('DIV', { textContent: 'Everyday help', innerText: 'Everyday help' }));
+    rowHydrogen.appendChild(makeSimpleElement('DIV', { textContent: '4 Hydrogen', innerText: '4 Hydrogen' }));
+
+    const rowCarbon = makeSimpleElement('DIV', {
+      attrs: { tabindex: '0' },
+      onclick() {
+        activeModel = 'Carbon';
+        modelLabelSpan.innerText = 'Carbon';
+        modelLabelSpan.textContent = 'Carbon';
+        popoverOpen = false;
+        flyoutOpen = false;
+      }
+    });
+    rowCarbon.appendChild(makeSimpleElement('DIV', { textContent: 'Code & complex work', innerText: 'Code & complex work' }));
+    rowCarbon.appendChild(makeSimpleElement('DIV', { textContent: '4 Carbon', innerText: '4 Carbon' }));
+
+    const rowThinking = makeSimpleElement('DIV', {
+      attrs: { tabindex: '0' },
+      onclick() { flyoutOpen = true; }
+    });
+    rowThinking.appendChild(makeSimpleElement('DIV', { textContent: 'Thinking level', innerText: 'Thinking level' }));
+    const origThinkDispatch = rowThinking.dispatchEvent.bind(rowThinking);
+    rowThinking.dispatchEvent = (ev) => {
+      origThinkDispatch(ev);
+      if (ev && (ev.type === 'pointerenter' || ev.type === 'mouseenter' || ev.type === 'mouseover')) {
+        flyoutOpen = true;
+      }
+      return true;
+    };
+
+    const flyout = makeSimpleElement('DIV', { className: 'gds-flyout' });
+    const rowHigh = makeSimpleElement('DIV', {
+      attrs: { tabindex: '0' },
+      onclick() {
+        activeThinking = 'high';
+        popoverOpen = false;
+        flyoutOpen = false;
+      }
+    });
+    rowHigh.appendChild(makeSimpleElement('DIV', { textContent: 'High', innerText: 'High' }));
+    rowHigh.appendChild(makeSimpleElement('DIV', { textContent: 'Extra thorough', innerText: 'Extra thorough' }));
+    flyout.appendChild(rowHigh);
+
+    popoverCard.appendChild(rowHydrogen);
+    popoverCard.appendChild(rowCarbon);
+    popoverCard.appendChild(rowThinking);
+    rootBody.appendChild(composer);
+    rootBody.appendChild(modeBar);
+    rootBody.appendChild(popoverCard);
+    rootBody.appendChild(flyout);
+
+    // Escape on body triggers async fade-out (NOT synchronous 0ms removal!)
+    const origBodyDispatch = rootBody.dispatchEvent.bind(rootBody);
+    rootBody.dispatchEvent = (ev) => {
+      origBodyDispatch(ev);
+      if (ev && ev.type === 'keydown' && ev.key === 'Escape' && popoverOpen) {
+        popoverFadingOut = true;
+        setTimeout(() => {
+          if (popoverFadingOut) {
+            popoverOpen = false;
+            flyoutOpen = false;
+            popoverFadingOut = false;
+          }
+        }, 3);
+      }
+      return true;
+    };
+
+    const isHidden = (el) => {
+      let cur = el;
+      while (cur) {
+        if (cur === rowThinking && activeModel === 'Hydrogen') return true;
+        if (cur === popoverCard && !popoverOpen) return true;
+        if (cur === flyout && !flyoutOpen) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    };
+
+    const mockDoc = {
+      nodeType: 9,
+      body: rootBody,
+      createElement: (t) => makeSimpleElement(t),
+      createTextNode: (txt) => ({ nodeType: 3, nodeValue: txt, textContent: txt }),
+      createRange: () => ({ selectNodeContents() {}, setStart() {}, collapse() {} }),
+      // Unfocused background tab: execCommand('insertText') returns false!
+      execCommand: () => false
+    };
+    const mockWin = {
+      location: { href: 'https://gemini.google.com/app', hostname: 'gemini.google.com' },
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+      KeyboardEvent: function (type, init) { return Object.assign({ type }, init || {}); },
+      MouseEvent: function (type, init) { return Object.assign({ type }, init || {}); },
+      PointerEvent: function (type, init) { return Object.assign({ type }, init || {}); },
+      getComputedStyle: (el) => ({
+        display: isHidden(el) ? 'none' : 'block',
+        visibility: 'visible',
+        opacity: '1',
+        cursor: 'auto',
+        backgroundColor: (el && el.__bg) || 'rgba(0, 0, 0, 0)'
+      })
+    };
+
+    const tabObj = { id: 88, windowId: 1, url: 'https://gemini.google.com/app', title: 'Gemini', active: false, status: 'complete' };
+    const mockChrome = {
+      runtime: { lastError: null },
+      storage: {
+        local: {
+          get(_k, cb) { cb({ [D.STORAGE_KEY]: D.mergeSettings({ omniBridgeEnabled: true, omniToken: 'tok_v235', omniDefaultMcpApp: '' }) }); },
+          set(_p, cb) { if (cb) cb(); }
+        }
+      },
+      scripting: {
+        insertCSS(_o, cb) { if (cb) cb(); },
+        executeScript(opts, cb) {
+          if (opts && opts.func === mainWorldDispatchStep) {
+            const res = mainWorldDispatchStep(opts.args[0], opts.args[1], mockDoc, mockWin);
+            if (cb) cb([{ result: res }]);
+            return;
+          }
+          if (cb) cb([{ result: { ok: true } }]);
+        }
+      },
+      tabs: {
+        query(_q, cb) { cb([tabObj]); },
+        get(_id, cb) { cb(tabObj); },
+        sendMessage(_id, msg, cb) {
+          if (msg.type === 'GMAH_OMNI_TAB_PROBE') {
+            cb({
+              ok: true,
+              status: {
+                url: 'https://gemini.google.com/app',
+                conversation_id: 'landing',
+                busy: false,
+                has_draft: false,
+                detected_mode: activeMode,
+                detected_model: activeModel
+              }
+            });
+            return;
+          }
+          if (msg.type === 'GMAH_OMNI_DISPATCH') {
+            cb({ accepted: true, state: 'running', conversation_id: 'chat:v235', conversation_url: mockWin.location.href });
+            return;
+          }
+          cb({ ok: true });
+        }
+      }
+    };
+
+    const bgBridge = createOmniBgBridge({
+      chromeApi: mockChrome,
+      staggerMs: 0,
+      timers: {
+        setTimeout: (fn, ms) => setTimeout(fn, Math.min(Number(ms) || 0, 8)),
+        clearTimeout: (id) => clearTimeout(id),
+        setInterval: (fn, ms) => setInterval(fn, Math.max(Number(ms) || 50, 50)),
+        clearInterval: (id) => clearInterval(id)
+      }
+    });
+
+    // Dispatch 1: Carbon -> Fast (Hydrogen) + Task + medium (Hydrogen has NO Thinking level, Escape fades out async!)
+    const res1 = await bgBridge.allocateAndDispatch({
+      task_id: 'gwt_v235_1',
+      mode: 'task',
+      model: 'Fast',
+      thinking_level: 'medium',
+      use_mention: false,
+      prompt: 'first-unfocused-submit'
+    });
+    assert.strictEqual(res1.accepted, true, `Dispatch 1 failed: ${JSON.stringify(res1)}`);
+    assert.strictEqual(dictateClicks, 0, 'must NEVER click Dictate (^⇧D) microphone button');
+    assert.strictEqual(activeMode, 'task');
+    assert.strictEqual(activeModel, 'Hydrogen');
+    assert.strictEqual(submittedPrompt, 'first-unfocused-submit');
+    assert.strictEqual(submittedVia, 'enter', 'must fall back to Enter key on .ql-editor when Send button remains aria-disabled');
+    assert.strictEqual(popoverOpen, false, 'menu must remain cleanly closed after async Escape fade-out (zero re-toggle!)');
+
+    // Reset mock URL to /app landing and immediately run Dispatch 2: Hydrogen -> Carbon + Chat + High thinking level!
+    mockWin.location.href = 'https://gemini.google.com/app';
+    const res2 = await bgBridge.allocateAndDispatch({
+      task_id: 'gwt_v235_2',
+      mode: 'chat',
+      model: 'Carbon',
+      thinking_level: 'high',
+      use_mention: false,
+      prompt: 'second-carbon-high'
+    });
+    assert.strictEqual(res2.accepted, true, `Dispatch 2 failed: ${JSON.stringify(res2)}`);
+    assert.strictEqual(dictateClicks, 0, 'must still NEVER click Dictate (^⇧D)');
+    assert.strictEqual(activeMode, 'chat', 'must switch Task -> Chat');
+    assert.strictEqual(activeModel, 'Carbon', 'must switch Hydrogen -> Carbon cleanly on consecutive dispatch');
+    assert.strictEqual(activeThinking, 'high', 'must open Carbon Thinking level submenu and select High (<div tabindex="0">)');
+    assert.strictEqual(submittedPrompt, 'second-carbon-high');
+    bgBridge.destroy();
+  });
 }
 
 module.exports = { runTests };

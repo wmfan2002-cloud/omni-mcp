@@ -7,7 +7,7 @@
 
   const STORAGE_KEY = (D && D.STORAGE_KEY) || 'gmah_settings_v1';
   const PAIRING_STORAGE_KEY = 'gmah_omni_pairing_v1';
-  const EXTENSION_VERSION = '2.3.4';
+  const EXTENSION_VERSION = '2.3.5';
   const WS_HEARTBEAT_MS = 18000;
   const ACTIVE_TASK_WATCHDOG_MS = 1400;
   const DISPATCH_STAGGER_MS = 650;
@@ -103,7 +103,7 @@
       'expand_more', 'expand_less', 'arrow_drop_down', 'arrow_drop_up', 'unfold_more', 'tune', 'more_vert'
     ]);
     const NON_SEND_VOCAB_RE =
-      /(?:^|[\s_-])(?:stop|pause|microphone|mic|voice|audio|dictation|live|attach|upload|add|plus|tools?|model|mode|picker|switcher|settings|menu|more|feedback|copy|share|regenerate|canvas|research)(?:[\s_-]|$)|停止|中止|暂停|暫停|麦克风|麥克風|语音|語音|上传|上傳|添加|新增|模型|模式|反馈|意見回饋/i;
+      /(?:^|[\s_-])(?:stop|pause|microphone|mic|voice|audio|speech|record|dictat\w*|live|attach|upload|add|plus|tools?|model|mode|picker|switcher|settings|menu|more|feedback|copy|share|regenerate|canvas|research)(?:[\s_-]|$)|停止|中止|暂停|暫停|麦克风|麥克風|语音|語音|听写|聽寫|ディクテーション|音声入力|上传|上傳|添加|新增|模型|模式|反馈|意見回饋/i;
 
     const ALIAS_GROUPS = [
       ['fast', 'flash', 'hydrogen', '4 hydrogen', 'everyday help', '快速', '高速', '日常帮助', '日常協助'],
@@ -194,6 +194,9 @@
           for (let i = 0; i < node.childNodes.length; i++) walkText(node.childNodes[i]);
         } else if (Array.isArray(node.children) && node.children.length > 0) {
           walkedChildNodes = true;
+          if (typeof node._ownText === 'string' && node._ownText) {
+            chunks.push(node._ownText);
+          }
           for (let i = 0; i < node.children.length; i++) {
             walkText(node.children[i]);
             chunks.push('\n');
@@ -205,7 +208,10 @@
         if (isBlk) chunks.push('\n');
       }
       walkText(el);
-      const joined = walkedChildNodes ? chunks.join('') : String(el.innerText || el.textContent || '');
+      let joined = walkedChildNodes ? chunks.join('') : String(el.innerText || el.textContent || '');
+      if (!joined.trim() && !(el.childNodes && el.childNodes.length > 0) && (el.innerText || el.textContent)) {
+        joined = String(el.innerText || el.textContent || '');
+      }
       return joined
         .split(/\r?\n/)
         .map((l) => l.replace(/[\u200B-\u200D\uFEFF✓✔▸›>]+/g, ' ').replace(/\s+/g, ' ').trim())
@@ -293,24 +299,29 @@
     function fireHoverOnly(el) {
       const target = unwrapClickable(el);
       if (!target) return false;
-      const coords = centerCoords(target);
-      if (typeof target.focus === 'function') {
-        try { target.focus({ preventScroll: true }); } catch (_) { try { target.focus(); } catch (_) {} }
+      const targets = el && el !== target ? [el, target] : [target];
+      for (let t = 0; t < targets.length; t++) {
+        const node = targets[t];
+        if (!node) continue;
+        const coords = centerCoords(node);
+        if (typeof node.focus === 'function') {
+          try { node.focus({ preventScroll: true }); } catch (_) { try { node.focus(); } catch (_) {} }
+        }
+        const base = Object.assign({ bubbles: true, cancelable: true, composed: true, button: 0 }, typeof w.addEventListener === 'function' ? { view: w } : {}, coords);
+        const enter = Object.assign({ bubbles: false, cancelable: false, composed: true, buttons: 0 }, typeof w.addEventListener === 'function' ? { view: w } : {}, coords);
+        try {
+          if (typeof w.PointerEvent === 'function') {
+            node.dispatchEvent(new w.PointerEvent('pointerenter', Object.assign({ pointerId: 1, isPrimary: true }, enter)));
+            node.dispatchEvent(new w.PointerEvent('pointerover', Object.assign({ pointerId: 1, isPrimary: true }, base)));
+            node.dispatchEvent(new w.PointerEvent('pointermove', Object.assign({ pointerId: 1, isPrimary: true }, base)));
+          }
+          if (typeof w.MouseEvent === 'function') {
+            node.dispatchEvent(new w.MouseEvent('mouseenter', enter));
+            node.dispatchEvent(new w.MouseEvent('mouseover', base));
+            node.dispatchEvent(new w.MouseEvent('mousemove', base));
+          }
+        } catch (_) {}
       }
-      const base = Object.assign({ bubbles: true, cancelable: true, composed: true, button: 0 }, typeof w.addEventListener === 'function' ? { view: w } : {}, coords);
-      const enter = Object.assign({ bubbles: false, cancelable: false, composed: true, buttons: 0 }, typeof w.addEventListener === 'function' ? { view: w } : {}, coords);
-      try {
-        if (typeof w.PointerEvent === 'function') {
-          target.dispatchEvent(new w.PointerEvent('pointerenter', Object.assign({ pointerId: 1, isPrimary: true }, enter)));
-          target.dispatchEvent(new w.PointerEvent('pointerover', Object.assign({ pointerId: 1, isPrimary: true }, base)));
-          target.dispatchEvent(new w.PointerEvent('pointermove', Object.assign({ pointerId: 1, isPrimary: true }, base)));
-        }
-        if (typeof w.MouseEvent === 'function') {
-          target.dispatchEvent(new w.MouseEvent('mouseenter', enter));
-          target.dispatchEvent(new w.MouseEvent('mouseover', base));
-          target.dispatchEvent(new w.MouseEvent('mousemove', base));
-        }
-      } catch (_) {}
       return true;
     }
 
@@ -449,7 +460,10 @@
     function readEditor(el) {
       if (!el) return '';
       const tg = (el.tagName || '').toUpperCase();
-      const raw = tg === 'TEXTAREA' || tg === 'INPUT' ? String(el.value || '') : String(el.innerText || el.textContent || '');
+      let raw = tg === 'TEXTAREA' || tg === 'INPUT' ? String(el.value || '') : String(el.innerText || el.textContent || '');
+      if (!raw && tg !== 'TEXTAREA' && tg !== 'INPUT' && Array.isArray(el.children) && el.children.length > 0) {
+        raw = el.children.map((c) => String((c && (c.innerText || c.textContent)) || '')).join('\n');
+      }
       return raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
     }
 
@@ -513,9 +527,13 @@
         if (
           tg === 'BARD-MODE-SWITCHER-MENU' ||
           tg === 'MAT-BOTTOM-SHEET-CONTAINER' ||
+          tg === 'MAT-MENU' ||
+          tg === 'MD-MENU' ||
+          tg === 'GDS-MENU' ||
           role === 'menu' ||
           role === 'listbox' ||
-          /\b(?:cdk-overlay-pane|mat-mdc-menu-panel|bard-mode-list)\b/i.test(cls) ||
+          /\b(?:cdk-overlay-pane|mat-mdc-menu-panel|mat-menu-panel|mdc-menu-surface|bard-mode-list)\b/i.test(cls) ||
+          (cur.getAttribute && cur.getAttribute('data-mat-menu-panel') !== null) ||
           (cur.getAttribute && cur.getAttribute('popover') !== null)
         ) {
           return true;
@@ -532,17 +550,30 @@
         const tg = (n.tagName || '').toUpperCase();
         const role = ((n.getAttribute && n.getAttribute('role')) || '').toLowerCase();
         const cls = getCls(n);
-        return (
+        if (
           role === 'menuitem' ||
           role === 'menuitemradio' ||
           role === 'option' ||
+          role === 'radio' ||
+          role === 'button' ||
+          role === 'tab' ||
           tg === 'BUTTON' ||
           tg === 'MAT-OPTION' ||
           tg === 'MD-MENU-ITEM' ||
           tg === 'GDS-MENU-ITEM' ||
-          /\b(?:mat-mdc-menu-item|mat-mdc-option|bard-mode-list-button|mode-option|model-option)\b/i.test(cls) ||
-          (n.getAttribute && n.getAttribute('tabindex') !== null && tg !== 'DIV')
-        );
+          tg === 'LI' ||
+          /\b(?:mat-mdc-menu-item|mat-menu-item|cdk-menu-item|mat-mdc-option|bard-mode-list-button|mode-option|model-option|menu-item)\b/i.test(cls) ||
+          (n.getAttribute && n.getAttribute('tabindex') !== null)
+        ) {
+          return true;
+        }
+        if (typeof w.getComputedStyle === 'function') {
+          try {
+            const st = w.getComputedStyle(n);
+            if (st && st.cursor === 'pointer') return true;
+          } catch (_) {}
+        }
+        return false;
       };
 
       for (let i = 0; i < all.length; i++) {
@@ -562,14 +593,20 @@
       }
 
       // Exclude outer wrapper rows that contain 2+ interactive child rows
+      // or 1 interactive child row with identical text (preferring the inner button/menuitem).
       const rowEls = rawRows.map((r) => r.el);
       const filtered = rawRows.filter((r) => {
         let childCount = 0;
+        let firstChildIdx = -1;
         for (let k = 0; k < rowEls.length; k++) {
           if (rowEls[k] !== r.el && typeof r.el.contains === 'function' && r.el.contains(rowEls[k])) {
             childCount++;
+            if (firstChildIdx < 0) firstChildIdx = k;
             if (childCount >= 2) return false;
           }
+        }
+        if (childCount === 1 && firstChildIdx >= 0 && rawRows[firstChildIdx].fullText === r.fullText) {
+          return false;
         }
         return true;
       });
@@ -598,7 +635,7 @@
       });
     }
 
-    function closeMenus() {
+    function closeMenus(keepDiffRef) {
       let closed = 0;
       try {
         const sw = findModelSwitcher();
@@ -609,28 +646,36 @@
         }
         const menus = all.filter((n) => isInsideOverlayMenu(n) && isVis(n, true));
         const diffRows = w.__gmahPreMenuEls ? collectMenuRows(w.__gmahPreMenuEls, sw ? sw.el : null) : [];
-        if ((menus.length > 0 || diffRows.length > 0) && typeof w.KeyboardEvent === 'function') {
+        const swExpanded = Boolean(sw && sw.el && sw.el.getAttribute && sw.el.getAttribute('aria-expanded') === 'true');
+        if (menus.length > 0 || diffRows.length > 0 || swExpanded) {
           const esc = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true, composed: true };
-          for (const tgt of [diffRows[0] && diffRows[0].el, menus[menus.length - 1], d.activeElement, d.body]) {
-            if (tgt && typeof tgt.dispatchEvent === 'function') {
-              try {
-                tgt.dispatchEvent(new w.KeyboardEvent('keydown', esc));
-                tgt.dispatchEvent(new w.KeyboardEvent('keyup', esc));
-                closed++;
-              } catch (_) {}
+          if (typeof w.KeyboardEvent === 'function') {
+            for (const tgt of [diffRows[0] && diffRows[0].el, menus[menus.length - 1], d.activeElement, d.body]) {
+              if (tgt && typeof tgt.dispatchEvent === 'function') {
+                try {
+                  tgt.dispatchEvent(new w.KeyboardEvent('keydown', esc));
+                  tgt.dispatchEvent(new w.KeyboardEvent('keyup', esc));
+                  closed++;
+                } catch (_) {}
+              }
             }
           }
-        }
-        // If a custom non-backdrop menu is still open after Escape, toggle the switcher button once to close it
-        if (w.__gmahPreMenuEls && sw && sw.el) {
-          const stillOpen = collectMenuRows(w.__gmahPreMenuEls, sw.el);
-          if (stillOpen.length >= 2) {
-            fireSingleClick(sw.el);
-            closed++;
+          // Dispatch neutral outside click on top-left corner of body to dismiss click-outside popovers
+          // (NEVER synchronously click sw.el here, because Angular Material fade-out takes ~150ms!)
+          if (d.body && typeof d.body.dispatchEvent === 'function' && typeof w.MouseEvent === 'function') {
+            try {
+              const outOpts = Object.assign({ bubbles: true, cancelable: true, composed: true, clientX: 4, clientY: 4, button: 0 }, typeof w.addEventListener === 'function' ? { view: w } : {});
+              d.body.dispatchEvent(new w.MouseEvent('mousedown', Object.assign({ buttons: 1 }, outOpts)));
+              d.body.dispatchEvent(new w.MouseEvent('mouseup', Object.assign({ buttons: 0 }, outOpts)));
+              d.body.dispatchEvent(new w.MouseEvent('click', Object.assign({ buttons: 0 }, outOpts)));
+              closed++;
+            } catch (_) {}
           }
         }
-        w.__gmahPreMenuEls = null;
-        w.__gmahPreSubmenuEls = null;
+        if (!keepDiffRef) {
+          w.__gmahPreMenuEls = null;
+          w.__gmahPreSubmenuEls = null;
+        }
       } catch (_) {}
       return closed;
     }
@@ -902,6 +947,8 @@
           const cands = [];
           for (let i = 0; i < subBtns.length; i++) {
             const b = subBtns[i];
+            const ariaRaw = `${(b.getAttribute && b.getAttribute('aria-label')) || ''} ${(b.getAttribute && b.getAttribute('title')) || ''}`;
+            if (/\^⇧D|dictat|听写|聽寫|麦克风|麥克風|音声/i.test(ariaRaw)) continue;
             const lines = extractCleanLines(b);
             const lbl = lines.join(' ').replace(/[↑➤→⬆]/g, '').trim().toLowerCase();
             if (lbl === '+' || CHAT_WORDS.has(lbl) || TASK_WORDS.has(lbl) || lbl.length > 6) continue;
@@ -931,7 +978,7 @@
 
     // --- Execute requested atomic step ---
     if (step === 'prepare') {
-      closeMenus();
+      if (!args.skipCloseMenus) closeMenus(false);
       const ed = findEditor();
       if (!ed) return { handled: true, ok: false, pendingComposer: true };
       const all = walkDeep(d.body || d);
@@ -951,7 +998,8 @@
         userTurns,
         asstTurns,
         currentModel: (sw && sw.label) || '',
-        currentMode: md.activeMode || ''
+        currentMode: md.activeMode || '',
+        hasModeControls: Boolean(md.chatEl && md.taskEl)
       };
     }
 
@@ -986,13 +1034,22 @@
       if (already && !args.forceOpen) {
         return { handled: true, ok: true, already: true, currentModel: cur };
       }
+      const swExpanded = Boolean(sw.el.getAttribute && sw.el.getAttribute('aria-expanded') === 'true');
       const existingRows = collectMenuRows(w.__gmahPreMenuEls || null, sw.el);
-      if (existingRows.length >= 2) {
+      if (existingRows.length >= 2 || (swExpanded && existingRows.length >= 1)) {
         return { handled: true, ok: true, menuAlreadyOpen: true, currentModel: cur };
       }
       w.__gmahPreMenuEls = new WeakSet(walkDeep(d.body || d).filter((n) => isVis(n, true)));
       fireSingleClick(sw.el);
       return { handled: true, ok: true, opened: true, currentModel: cur };
+    }
+
+    if (step === 'reopen_model_menu') {
+      const sw = findModelSwitcher();
+      if (!sw || !sw.el) return { handled: true, ok: false, reason: 'model_switcher_not_found' };
+      w.__gmahPreMenuEls = new WeakSet(walkDeep(d.body || d).filter((n) => isVis(n, true)));
+      fireSingleClick(sw.el);
+      return { handled: true, ok: true, reopened: true, currentModel: sw.label || '' };
     }
 
     if (step === 'select_model_option') {
@@ -1061,14 +1118,75 @@
         (r) => !isThinkingMenuRow(r.title, r.fullText) && (lvlRe.test(r.title) || lvlRe.test(r.fullText))
       );
       if (!hit) return { handled: true, ok: false, pending: true, seenSubOptions: subRows.map((r) => r.title) };
+      if (hit.selected) {
+        return { handled: true, ok: true, already: true, chosen: hit.fullText };
+      }
       fireSingleClick(hit.el);
       return { handled: true, ok: true, chosen: hit.fullText };
     }
 
     if (step === 'close_menus') {
-      const closed = closeMenus();
+      const closed = closeMenus(Boolean(args.keepDiffRef));
       const sw = findModelSwitcher();
       return { handled: true, ok: true, closed, currentModel: (sw && sw.label) || '' };
+    }
+
+    if (step === 'finalize_close_menus') {
+      let toggled = false;
+      const sw = findModelSwitcher();
+      try {
+        if (sw && sw.el) {
+          const swExpanded = Boolean(sw.el.getAttribute && sw.el.getAttribute('aria-expanded') === 'true');
+          const stillOpen = w.__gmahPreMenuEls ? collectMenuRows(w.__gmahPreMenuEls, sw.el) : collectMenuRows(null, sw.el);
+          if (swExpanded || stillOpen.length >= 2) {
+            fireSingleClick(sw.el);
+            toggled = true;
+          }
+        }
+      } catch (_) {}
+      w.__gmahPreMenuEls = null;
+      w.__gmahPreSubmenuEls = null;
+      return { handled: true, ok: true, toggled, currentModel: (sw && sw.label) || '' };
+    }
+
+    function tryPasteTextIntoEditor(ed, val) {
+      if (!ed || typeof w.ClipboardEvent !== 'function' || typeof w.DataTransfer !== 'function') return false;
+      try {
+        const dt = new w.DataTransfer();
+        dt.setData('text/plain', val);
+        const pasteEv = new w.ClipboardEvent('paste', {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          clipboardData: dt
+        });
+        ed.dispatchEvent(pasteEv);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    function pressEnterOnEditor(ed) {
+      if (!ed) return false;
+      if (typeof ed.focus === 'function') {
+        try { ed.focus({ preventScroll: true }); } catch (_) { try { ed.focus(); } catch (_) {} }
+      }
+      const keyOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
+      for (const kt of ['keydown', 'keypress', 'keyup']) {
+        try {
+          if (typeof w.KeyboardEvent === 'function') {
+            ed.dispatchEvent(new w.KeyboardEvent(kt, keyOpts));
+          } else if (typeof ed.dispatchEvent === 'function') {
+            ed.dispatchEvent(Object.assign({ type: kt, target: ed }, keyOpts));
+          }
+        } catch (_) {}
+      }
+      try {
+        const form = ed.closest && ed.closest('form');
+        if (form && typeof form.requestSubmit === 'function') form.requestSubmit();
+      } catch (_) {}
+      return true;
     }
 
     if (step === 'write_editor') {
@@ -1125,6 +1243,9 @@
           ok = Boolean(d.execCommand('insertText', false, val));
         } catch (_) { ok = false; }
         if (!ok || readEditor(ed).length <= beforeLen) {
+          tryPasteTextIntoEditor(ed, val);
+        }
+        if (!ok || readEditor(ed).length <= beforeLen) {
           const container = ed.lastElementChild && ed.lastElementChild.tagName === 'P' ? ed.lastElementChild : ed;
           container.appendChild(d.createTextNode(val));
           try {
@@ -1147,6 +1268,24 @@
         if (sel) { sel.removeAllRanges(); sel.addRange(range); }
         inserted = Boolean(d.execCommand('insertText', false, val));
       } catch (_) { inserted = false; }
+      if (!inserted || readEditor(ed) !== val.trim()) {
+        // Unfocused background tab: clear existing DOM first, set selection inside <p>, and fire genuine
+        // ClipboardEvent('paste') so Quill's Clipboard module updates Delta & enables Angular's Send button!
+        ed.textContent = '';
+        if (/\bql-editor\b/i.test(getCls(ed))) {
+          const emptyP = d.createElement('p');
+          emptyP.appendChild(d.createElement('br'));
+          ed.appendChild(emptyP);
+          try {
+            const r = d.createRange();
+            r.setStart(emptyP, 0);
+            r.collapse(true);
+            const sel = w.getSelection();
+            if (sel) { sel.removeAllRanges(); sel.addRange(r); }
+          } catch (_) {}
+        }
+        tryPasteTextIntoEditor(ed, val);
+      }
       if (!inserted || readEditor(ed) !== val.trim()) {
         ed.textContent = '';
         if (/\bql-editor\b/i.test(getCls(ed))) {
@@ -1196,22 +1335,22 @@
     }
 
     if (step === 'click_send') {
-      closeMenus();
       const ed = findEditor();
       const curLen = readEditor(ed).length;
       const btn = findSend(ed);
       if (!btn) {
         if (args.allowEnterFallback && ed) {
-          const keyOpts = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true, composed: true };
-          for (const kt of ['keydown', 'keypress', 'keyup']) {
-            try { if (typeof w.KeyboardEvent === 'function') ed.dispatchEvent(new w.KeyboardEvent(kt, keyOpts)); } catch (_) {}
-          }
+          pressEnterOnEditor(ed);
           return { handled: true, ok: true, method: 'enter_key', editorLen: curLen };
         }
         return { handled: true, ok: false, pending: true, editorLen: curLen };
       }
       const aria = (btn.getAttribute && (btn.getAttribute('aria-label') || btn.getAttribute('data-test-id'))) || getCls(btn).slice(0, 24) || 'send-btn';
       fireSingleClick(btn);
+      if (args.alsoPressEnter && ed) {
+        pressEnterOnEditor(ed);
+        return { handled: true, ok: true, method: `click:${aria}+enter`, editorLen: curLen };
+      }
       return { handled: true, ok: true, method: `click:${aria}`, editorLen: curLen };
     }
 
@@ -1628,7 +1767,13 @@
      * -> @MCP Mention -> Prompt Fill -> ↑ Send directly from Service Worker unthrottled timers + single-shot MAIN world.
      * Returns null if scripting.executeScript is a no-op stub (e.g. unit test mocks) so content-script fallback runs.
      */
-    async function orchestrateMainWorldDispatch(tabId, dispatchPayload, execSpec) {
+    async function orchestrateMainWorldDispatch(tabId, dispatchPayload, execSpec, isColdNewTab) {
+      async function closeMenusAndSettle() {
+        await execMainWorldStep(tabId, 'close_menus', { keepDiffRef: true });
+        await waitMs(170);
+        return await execMainWorldStep(tabId, 'finalize_close_menus', {});
+      }
+
       let prep = null;
       for (let i = 0; i < 25; i++) {
         prep = await execMainWorldStep(tabId, 'prepare', {});
@@ -1641,6 +1786,21 @@
       }
       if (prep.hasDraft) {
         return { accepted: false, error: '当前标签页含有用户未发送草稿，已跳过以保护草稿' };
+      }
+
+      // On newly opened cold background /app tabs, .ql-editor mounts ~0.8-1.5s before Angular finishes
+      // hydrating the Carbon ^ model switcher and Chat | Task mode bar. Wait briefly if requested controls are pending.
+      const needsHydration = () => {
+        const missingModel = Boolean((execSpec.model || execSpec.thinkingLevel) && !prep.currentModel);
+        const missingMode = Boolean(execSpec.mode && !prep.hasModeControls && prep.userTurns === 0 && prep.asstTurns === 0);
+        return missingModel || missingMode;
+      };
+      if (needsHydration() && (isColdNewTab || (!prep.currentModel && !prep.hasModeControls))) {
+        for (let h = 0; h < 12 && needsHydration(); h++) {
+          await waitMs(140);
+          const nextPrep = await execMainWorldStep(tabId, 'prepare', { skipCloseMenus: true });
+          if (nextPrep && nextPrep.ok) prep = nextPrep;
+        }
       }
 
       const trace = [];
@@ -1674,19 +1834,30 @@
           trace.push(`模型=${mo.currentModel}(已匹配${execSpec.model})`);
         } else if (mo && mo.ok) {
           let picked = null;
+          let retriedOpen = false;
           for (let i = 0; i < 9; i++) {
             await waitMs(130);
             picked = await execMainWorldStep(tabId, 'select_model_option', { targetModel: execSpec.model });
             if (!picked || !picked.pending) break;
+            if (i === 3 && !retriedOpen) {
+              retriedOpen = true;
+              await execMainWorldStep(tabId, 'reopen_model_menu', {});
+            }
           }
           if (picked && picked.ok) {
             await waitMs(260);
-            const afterClose = await execMainWorldStep(tabId, 'close_menus', {});
+            const afterClose = await closeMenusAndSettle();
             trace.push(`模型=${mo.currentModel || '?'}->${(afterClose && afterClose.currentModel) || picked.chosen}`);
           } else {
-            await execMainWorldStep(tabId, 'close_menus', {});
-            trace.push(`模型未匹配(${execSpec.model})`);
+            await closeMenusAndSettle();
+            trace.push(
+              picked && picked.pending
+                ? `模型菜单未展开(${execSpec.model})`
+                : `模型未匹配(${execSpec.model})`
+            );
           }
+        } else {
+          trace.push(`模型切换器未找到(${execSpec.model})`);
         }
       }
 
@@ -1698,10 +1869,15 @@
         });
         if (openForThink && openForThink.ok) {
           let trigRes = null;
+          let retriedOpen = false;
           for (let i = 0; i < 8; i++) {
             await waitMs(130);
             trigRes = await execMainWorldStep(tabId, 'open_thinking_submenu', { useClick: false });
             if (!trigRes || !trigRes.pending) break;
+            if (i === 3 && !retriedOpen) {
+              retriedOpen = true;
+              await execMainWorldStep(tabId, 'reopen_model_menu', {});
+            }
           }
           if (trigRes && trigRes.ok) {
             let lvlRes = null;
@@ -1722,24 +1898,27 @@
                 if (lvlRes && lvlRes.ok) break;
               }
             }
-            await waitMs(180);
-            await execMainWorldStep(tabId, 'close_menus', {});
+            await closeMenusAndSettle();
             trace.push(
               lvlRes && lvlRes.ok
-                ? `思考档位=${execSpec.thinkingLevel}(已选)`
+                ? `思考档位=${execSpec.thinkingLevel}(${lvlRes.already ? '已就绪' : '已选'})`
                 : `思考档位=${execSpec.thinkingLevel}(子菜单未命中)`
             );
           } else {
-            await execMainWorldStep(tabId, 'close_menus', {});
-            trace.push(`思考档位=${execSpec.thinkingLevel}(当前模型无此菜单)`);
+            await closeMenusAndSettle();
+            trace.push(
+              trigRes && trigRes.pending
+                ? `思考档位=${execSpec.thinkingLevel}(模型菜单未展开)`
+                : `思考档位=${execSpec.thinkingLevel}(当前模型无此菜单)`
+            );
           }
+        } else {
+          trace.push(`思考档位=${execSpec.thinkingLevel}(切换器未找到)`);
         }
       }
 
-      await execMainWorldStep(tabId, 'close_menus', {});
-
       // Re-snapshot turn baseline after mode/model switch before typing prompt
-      const preSendSnap = (await execMainWorldStep(tabId, 'prepare', {})) || prep;
+      const preSendSnap = (await execMainWorldStep(tabId, 'prepare', { skipCloseMenus: true })) || prep;
       const mcpApp = String(dispatchPayload.mcp_app || '').trim().replace(/^@+/, '');
       const useMention = dispatchPayload.use_mention !== false && Boolean(mcpApp);
       const promptText = String(dispatchPayload.prompt || '').trim();
@@ -1777,17 +1956,17 @@
       }
 
       // 5. Click ↑ Send button & confirm genuine submission
-      await waitMs(100);
+      await waitMs(130);
       let sendRes = null;
-      for (let i = 0; i < 16; i++) {
-        sendRes = await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: i === 15 });
+      for (let i = 0; i < 12; i++) {
+        sendRes = await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: i === 11 });
         if (sendRes && sendRes.ok) break;
-        await waitMs(120);
+        await waitMs(110);
       }
 
       let confirmed = false;
       let finalUrl = preSendSnap.url || '';
-      for (let step = 0; step < 12; step++) {
+      for (let step = 0; step < 18; step++) {
         await waitMs(160);
         const chk = await execMainWorldStep(tabId, 'check_submitted', {
           preUrl: preSendSnap.url || '',
@@ -1800,8 +1979,12 @@
           confirmed = true;
           break;
         }
-        if (step === 3 || step === 7) {
-          await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: step === 7 });
+        if (step === 2 || step === 7 || step === 12) {
+          const retrySend = await execMainWorldStep(tabId, 'click_send', {
+            allowEnterFallback: true,
+            alsoPressEnter: true
+          });
+          if (retrySend && retrySend.ok) sendRes = retrySend;
         }
       }
 
@@ -1820,6 +2003,8 @@
         mentionChipSelected: mentionSelected,
         baselineTurnCount: preSendSnap.asstTurns || 0,
         conversationUrl: finalUrl,
+        detectedMode: preSendSnap.currentMode || execSpec.mode || '',
+        detectedModel: preSendSnap.currentModel || '',
         uiTrace: trace.join(' · ')
       };
     }
@@ -2069,6 +2254,7 @@
           });
           if (tabObj && tabObj.status === 'complete') {
             injectedOnce = true;
+            wakeHiddenTaskTab(tabId);
             await injectScriptsIfNeeded(tabId);
           }
         }
@@ -2122,6 +2308,7 @@
             };
 
       let targetTabId = 0;
+      let createdColdTab = false;
       const requestedTabId = Number(params.tab_id) || 0;
 
       if (requestedTabId > 0) {
@@ -2163,6 +2350,7 @@
           }
           const created = await createBackgroundGeminiTab();
           targetTabId = created.id;
+          createdColdTab = true;
           reservedTabs.add(targetTabId);
           try {
             await waitForTabReady(targetTabId, NEW_TAB_READY_TIMEOUT_MS);
@@ -2190,7 +2378,7 @@
           default_thinking_level: settings.omniDefaultThinkingLevel || ''
         });
 
-        const mwOutcome = await orchestrateMainWorldDispatch(targetTabId, dispatchPayload, execSpec);
+        const mwOutcome = await orchestrateMainWorldDispatch(targetTabId, dispatchPayload, execSpec, createdColdTab);
         if (mwOutcome && !mwOutcome.accepted) {
           reservedTabs.delete(targetTabId);
           taskToTab.delete(taskId);
@@ -2201,6 +2389,8 @@
           dispatchPayload.already_submitted_in_main_world = true;
           dispatchPayload.baseline_turn_count = mwOutcome.baselineTurnCount || 0;
           dispatchPayload.mention_chip_selected = Boolean(mwOutcome.mentionChipSelected);
+          dispatchPayload.detected_mode = mwOutcome.detectedMode || '';
+          dispatchPayload.detected_model = mwOutcome.detectedModel || '';
           dispatchPayload.ui_trace = mwOutcome.uiTrace || '';
         }
 
@@ -2271,6 +2461,15 @@
         if (method === 'cancel_task') {
           const result = await handleCancelTask(params);
           sendWsJson({ type: 'response', id: reqId, result });
+          return;
+        }
+        if (method === 'reload_extension') {
+          sendWsJson({ type: 'response', id: reqId, result: { reloading: true, version: EXTENSION_VERSION } });
+          timers.setTimeout(() => {
+            if (api && api.runtime && typeof api.runtime.reload === 'function') {
+              try { api.runtime.reload(); } catch (_) {}
+            }
+          }, 120);
           return;
         }
         sendWsJson({ type: 'response', id: reqId, error: `未知的浏览器指令 ${method}` });
@@ -2561,6 +2760,7 @@
           tab_id: typeof tabId === 'number' ? tabId : (msg.tab_id || 0),
           conversation_id: msg.conversation_id || '',
           conversation_url: msg.conversation_url || '',
+          detected_mode: msg.detected_mode || '',
           detected_model: msg.detected_model || '',
           allow_clicks: Number(msg.allow_clicks) || 0,
           continue_clicks: Number(msg.continue_clicks) || 0,

@@ -1470,7 +1470,7 @@
   ]);
 
   const NON_SEND_COMPOSER_RE =
-    /(?:^|[\s_-])(?:stop|pause|microphone|mic|voice|audio|dictation|live|attach|upload|add|plus|tools?|model|mode|picker|switcher|settings|menu|more|feedback|copy|share|regenerate|canvas|research)(?:[\s_-]|$)|停止|中止|暂停|暫停|麦克风|麥克風|语音|語音|上传|上傳|添加|新增|模型|模式|反馈|意見回饋/i;
+    /(?:^|[\s_-])(?:stop|pause|microphone|mic|voice|audio|speech|record|dictat\w*|live|attach|upload|add|plus|tools?|model|mode|picker|switcher|settings|menu|more|feedback|copy|share|regenerate|canvas|research)(?:[\s_-]|$)|停止|中止|暂停|暫停|麦克风|麥克風|语音|語音|听写|聽寫|ディクテーション|音声入力|上传|上傳|添加|新增|模型|模式|反馈|意見回饋/i;
 
   const NON_SEND_ICON_LIGATURES = new Set([
     'add',

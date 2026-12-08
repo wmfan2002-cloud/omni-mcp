@@ -843,8 +843,8 @@
         busy: Boolean(activeTask || strictStop || toolBusy || engBusy),
         has_draft: hasDraft,
         active_task_id: activeTask ? activeTask.taskId : '',
-        detected_mode: modeInfo.activeMode || '',
-        detected_model: getDetectedModel(),
+        detected_mode: modeInfo.activeMode || (activeTask && activeTask.detectedMode) || '',
+        detected_model: getDetectedModel() || (activeTask && activeTask.detectedModel) || '',
         breaker_tripped: breakerTripped,
         breaker_reason: breakerReason
       };
@@ -855,6 +855,7 @@
       const url = (win && win.location && win.location.href) || '';
       const allowDelta = activeTask ? Math.max(0, getAllowCount() - activeTask.baseAllow) : 0;
       const contDelta = activeTask ? Math.max(0, getContinueCount() - activeTask.baseCont) : 0;
+      const liveMode = findComposerModeControls(doc, win).activeMode;
       const payload = Object.assign(
         {
           type: 'GMAH_OMNI_TASK_UPDATE',
@@ -862,7 +863,8 @@
           state,
           conversation_id: extractConvId(url),
           conversation_url: url,
-          detected_model: getDetectedModel(),
+          detected_mode: liveMode || (activeTask && activeTask.detectedMode) || '',
+          detected_model: getDetectedModel() || (activeTask && activeTask.detectedModel) || '',
           allow_clicks: allowDelta,
           continue_clicks: contDelta
         },
@@ -887,6 +889,7 @@
       const url = (win && win.location && win.location.href) || '';
       const allowDelta = Math.max(0, getAllowCount() - task.baseAllow);
       const contDelta = Math.max(0, getContinueCount() - task.baseCont);
+      const liveMode = findComposerModeControls(doc, win).activeMode;
       activeTask = null;
       sendBg(
         Object.assign(
@@ -896,7 +899,8 @@
             state,
             conversation_id: extractConvId(url),
             conversation_url: url,
-            detected_model: getDetectedModel(),
+            detected_mode: liveMode || task.detectedMode || '',
+            detected_model: getDetectedModel() || task.detectedModel || '',
             allow_clicks: allowDelta,
             continue_clicks: contDelta
           },
@@ -1285,6 +1289,8 @@
           lastUrl: curUrl,
           mcpApp: String(params.mcp_app || '').trim().replace(/^@+/, ''),
           mentionChipSelected: Boolean(params.mention_chip_selected),
+          detectedMode: String(params.detected_mode || '') || findComposerModeControls(doc, win).activeMode || '',
+          detectedModel: String(params.detected_model || '') || getDetectedModel() || '',
           timerId: null
         };
         activeTask.timerId = timers.setInterval(checkActiveTaskProgress, 500);

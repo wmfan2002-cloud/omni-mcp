@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Omni-MCP Gemini Parallel Helper",
-  "version": "2.3.4",
-  "description": "Omni-MCP 配套 Gemini 网页端并行开发助手 v2.3.4（基于 KenEasy v2.2）：Service Worker 主世界直驱 Chat/Task 模式、Gemini 4 模型与思考档位切换及后台免聚焦收尾。",
+  "version": "2.3.5",
+  "description": "Omni-MCP 配套 Gemini 网页端并行开发助手 v2.3.5（基于 KenEasy v2.2）：修复 Gemini 4 后台 Quill 粘贴/回车提交、Dictate 防误触、冷标签水合等待与菜单防反跳。",
   "permissions": [
     "storage",
     "tabs",
