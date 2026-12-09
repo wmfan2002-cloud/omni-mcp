@@ -54,6 +54,8 @@ func (p *agentsPortal) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.handleLogout(w, r)
 	case "/agents/api/state":
 		p.handleState(w, r)
+	case "/agents/api/tokens":
+		p.handleTokens(w, r)
 	case "/agents/api/approve":
 		p.handleApprove(w, r)
 	case "/agents/api/reject":
@@ -219,14 +221,73 @@ func (p *agentsPortal) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	p.writeState(w, sub)
 }
 
+type portalStaticTokenMeta struct {
+	Name           string   `json:"name"`
+	AllowedTargets []string `json:"allowed_targets,omitempty"`
+}
+
+type portalStaticTokenFull struct {
+	Name           string   `json:"name"`
+	Token          string   `json:"token"`
+	AllowedTargets []string `json:"allowed_targets,omitempty"`
+}
+
+func (p *agentsPortal) staticTokenMetas() []portalStaticTokenMeta {
+	out := make([]portalStaticTokenMeta, 0, len(p.cfg.Auth.StaticTokens))
+	for _, st := range p.cfg.Auth.StaticTokens {
+		if strings.TrimSpace(st.Token) == "" {
+			continue
+		}
+		name := strings.TrimSpace(st.Name)
+		if name == "" {
+			name = "static"
+		}
+		out = append(out, portalStaticTokenMeta{
+			Name:           name,
+			AllowedTargets: append([]string(nil), st.AllowedTargets...),
+		})
+	}
+	return out
+}
+
+func (p *agentsPortal) handleTokens(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	sub, ok := p.requireSessionAndCSRF(w, r)
+	if !ok {
+		return
+	}
+	out := make([]portalStaticTokenFull, 0, len(p.cfg.Auth.StaticTokens))
+	for _, st := range p.cfg.Auth.StaticTokens {
+		tok := strings.TrimSpace(st.Token)
+		if tok == "" {
+			continue
+		}
+		name := strings.TrimSpace(st.Name)
+		if name == "" {
+			name = "static"
+		}
+		out = append(out, portalStaticTokenFull{
+			Name:           name,
+			Token:          tok,
+			AllowedTargets: append([]string(nil), st.AllowedTargets...),
+		})
+	}
+	p.log.Info("管理员在设备管理中心查看静态令牌", "user", sub, "count", len(out))
+	writePortalJSON(w, http.StatusOK, map[string]any{"tokens": out})
+}
+
 func (p *agentsPortal) writeState(w http.ResponseWriter, sub string) {
 	writePortalJSON(w, http.StatusOK, map[string]any{
-		"user":         sub,
-		"auth_enabled": p.cfg.Auth.Enabled,
-		"base_url":     p.cfg.Server.BaseURL,
-		"version":      Version,
-		"pending":      p.agents.ListPendingPairings(),
-		"devices":      p.agents.ListDevices(),
+		"user":          sub,
+		"auth_enabled":  p.cfg.Auth.Enabled,
+		"base_url":      p.cfg.Server.BaseURL,
+		"version":       Version,
+		"static_tokens": p.staticTokenMetas(),
+		"pending":       p.agents.ListPendingPairings(),
+		"devices":       p.agents.ListDevices(),
 	})
 }
 

@@ -39,7 +39,9 @@ type DeviceRecord struct {
 	OS         string     `json:"os,omitempty"`
 	Shell      string     `json:"shell,omitempty"`
 	Workdir    string     `json:"workdir,omitempty"`
+	AllowDirs  []string   `json:"allow_dirs,omitempty"`
 	AllowExec  bool       `json:"allow_exec"`
+	ReadOnly   bool       `json:"read_only,omitempty"`
 	ApprovedBy string     `json:"approved_by,omitempty"`
 	CreatedAt  *time.Time `json:"created_at,omitempty"`
 	LastSeenAt *time.Time `json:"last_seen_at,omitempty"`
@@ -383,7 +385,13 @@ func (m *Manager) ListDevices() []DeviceRecord {
 		rec.OS = h.info.OS
 		rec.Shell = h.info.Shell
 		rec.Workdir = h.info.Workdir
+		if len(h.info.AllowDirs) > 0 {
+			rec.AllowDirs = append([]string(nil), h.info.AllowDirs...)
+		} else if h.info.Workdir != "" {
+			rec.AllowDirs = []string{h.info.Workdir}
+		}
 		rec.AllowExec = h.info.AllowExec
+		rec.ReadOnly = h.info.ReadOnly
 		byName[name] = rec
 	}
 	extProbe := m.extOnline

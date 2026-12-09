@@ -24,7 +24,8 @@ Omni-MCP（桌面版「免服务器本机网关」 或 Linux VPS「自托管多�
 
 ## 快速接入各类 Coding Agent 与网页端 AI
 
-假设你的 MCP 地址与静态 Bearer 令牌如下（桌面本机独立网关可在控制台直接复制 `http://127.0.0.1:8485/mcp` 与 Static Bearer Token；自建 VPS Hub 可在 `config.yaml` 的 `auth.static_tokens` 中配置用 `omni-mcp gen-token` 生成的令牌，或直接走 OAuth 2.1 登录）：
+假设你的 MCP 地址与静态 Bearer 令牌如下：
+- **哪里获取 Static Bearer Token**：桌面「本机独立网关」可直接在控制台卡片一键复制；自建 VPS Hub 管理员登录 `https://mcp.example.com/agents` 管理中心后，可在页面内的 **「静态 Bearer Token（CLI / IDE 直连凭证）」** 卡片直接查看并一键复制已配置的 `auth.static_tokens`、Claude Code 挂载命令与 MCP JSON 配置（新配置时可用 `omni-mcp gen-token` 生成写入 `config.yaml`）。
 
 - **远程 Hub 地址示例**：`https://mcp.example.com/mcp`
 - **本机独立网关地址**：`http://127.0.0.1:8485/mcp`

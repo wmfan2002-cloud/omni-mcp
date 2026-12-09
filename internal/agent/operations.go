@@ -1095,6 +1095,7 @@ type systemInfo struct {
 	Shell     string   `json:"shell"`
 	Version   string   `json:"version"`
 	Workdir   string   `json:"workdir"`
+	AllowDirs []string `json:"allow_dirs,omitempty"`
 	AllowExec bool     `json:"allow_exec"`
 	ReadOnly  bool     `json:"read_only,omitempty"`
 	GuideDocs []string `json:"guide_docs,omitempty"`
@@ -1102,16 +1103,21 @@ type systemInfo struct {
 
 func (c *Client) systemInfo(ctx context.Context) (systemInfo, error) {
 	var docs []string
-	if len(c.roots) > 0 {
+	for idx, r := range c.roots {
 		for _, candidate := range []string{"AGENTS.md", "CLAUDE.md", ".omni-checkpoint.md"} {
-			if st, err := c.roots[0].Stat(candidate); err == nil && !st.IsDir() {
-				docs = append(docs, candidate)
+			if st, err := r.Stat(candidate); err == nil && !st.IsDir() {
+				if idx == 0 {
+					docs = append(docs, candidate)
+				} else {
+					docs = append(docs, filepath.Join(r.Name(), candidate))
+				}
 			}
 		}
 	}
 	return systemInfo{
 		Name: c.opts.Name, OS: runtime.GOOS, Shell: agentShellName(runtime.GOOS),
-		Version: c.opts.Version, Workdir: c.roots[0].Name(), AllowExec: c.opts.AllowExec && !c.opts.ReadOnly,
+		Version: c.opts.Version, Workdir: c.roots[0].Name(), AllowDirs: c.rootPaths(),
+		AllowExec: c.opts.AllowExec && !c.opts.ReadOnly,
 		ReadOnly:  c.opts.ReadOnly,
 		GuideDocs: docs,
 	}, nil

@@ -23,6 +23,7 @@ Omni-MCP (Desktop "Local Standalone Gateway" OR Linux VPS "Multi-Device Hub")
 ## Connecting Coding Agents & Web AI
 
 Replace `https://mcp.example.com/mcp` below with your Hub endpoint, or use `http://127.0.0.1:8485/mcp` when running the Desktop Local Standalone Gateway.
+- **Where to find your Static Bearer Token**: On the **Desktop Local Standalone Gateway**, copy it directly from the Gateway card in the console. On a **VPS Hub**, sign in as administrator at `https://mcp.example.com/agents` and open the **Static Bearer Token** card to view or 1-click copy your configured `auth.static_tokens` (plus ready-to-run Claude Code and MCP JSON snippets), or generate a new token with `omni-mcp gen-token`.
 
 ### 1. Claude Code (CLI & `.mcp.json`)
 

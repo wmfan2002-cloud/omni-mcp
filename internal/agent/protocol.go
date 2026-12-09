@@ -18,6 +18,7 @@ type message struct {
 	OS        string          `json:"os,omitempty"`
 	Shell     string          `json:"shell,omitempty"`
 	Workdir   string          `json:"workdir,omitempty"`
+	AllowDirs []string        `json:"allow_dirs,omitempty"`
 	AllowExec bool            `json:"allow_exec,omitempty"`
 	ReadOnly  bool            `json:"read_only,omitempty"`
 	Deadline  int64           `json:"deadline,omitempty"`
@@ -33,6 +34,7 @@ type Info struct {
 	OS        string
 	Shell     string
 	Workdir   string
+	AllowDirs []string
 	AllowExec bool
 	ReadOnly  bool
 }

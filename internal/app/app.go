@@ -106,8 +106,13 @@ func BuildWithOptions(cfg *config.Config, log *slog.Logger, opts BuildOptions) (
 	agents := agent.NewManager(agentTokens, log, func(devices []agent.Info) {
 		hosts := make([]fleet.Host, 0, len(devices))
 		for _, device := range devices {
+			dirs := device.AllowDirs
+			if len(dirs) == 0 && device.Workdir != "" {
+				dirs = []string{device.Workdir}
+			}
 			hosts = append(hosts, fleet.Host{
-				Name: device.Name, Desc: device.OS + " Agent · " + device.Workdir, Workdir: device.Workdir,
+				Name: device.Name, Desc: device.OS + " Agent · " + strings.Join(dirs, ", "),
+				Workdir: device.Workdir, AllowDirs: append([]string(nil), dirs...),
 				Agent: true, Windows: device.OS == "windows", OS: device.OS, AllowExec: device.AllowExec, ReadOnly: device.ReadOnly,
 			})
 		}

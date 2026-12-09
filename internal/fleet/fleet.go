@@ -25,6 +25,7 @@ type Host struct {
 	Desc      string
 	SSH       string
 	Workdir   string
+	AllowDirs []string
 	Approval  bool
 	Local     bool
 	Agent     bool

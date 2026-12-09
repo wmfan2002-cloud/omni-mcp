@@ -83,6 +83,7 @@ type hostStatus struct {
 	Shell     string
 	AllowExec bool
 	ReadOnly  bool
+	AllowDirs []string
 	Load      string
 	Mem       string
 	Disk      string
@@ -224,17 +225,25 @@ func (t *serversTool) probeHost(ctx context.Context, h fleet.Host) hostStatus {
 	st := hostStatus{Target: h.Name, State: "offline"}
 	if h.Agent {
 		var info struct {
-			Name      string `json:"name"`
-			OS        string `json:"os"`
-			Shell     string `json:"shell"`
-			Version   string `json:"version"`
-			Workdir   string `json:"workdir"`
-			AllowExec bool   `json:"allow_exec"`
-			ReadOnly  bool   `json:"read_only"`
+			Name      string   `json:"name"`
+			OS        string   `json:"os"`
+			Shell     string   `json:"shell"`
+			Version   string   `json:"version"`
+			Workdir   string   `json:"workdir"`
+			AllowDirs []string `json:"allow_dirs"`
+			AllowExec bool     `json:"allow_exec"`
+			ReadOnly  bool     `json:"read_only"`
 		}
 		if err := t.d.fleetOrLocal().AgentCall(ctx, h.Name, "system.info", struct{}{}, &info); err != nil {
 			st.Err = err.Error()
 			return st
+		}
+		dirs := info.AllowDirs
+		if len(dirs) == 0 && len(h.AllowDirs) > 0 {
+			dirs = append([]string(nil), h.AllowDirs...)
+		}
+		if len(dirs) == 0 && info.Workdir != "" {
+			dirs = []string{info.Workdir}
 		}
 		st.State = "online"
 		st.Agent = true
@@ -243,7 +252,12 @@ func (t *serversTool) probeHost(ctx context.Context, h fleet.Host) hostStatus {
 		st.Shell = info.Shell
 		st.AllowExec = info.AllowExec
 		st.ReadOnly = info.ReadOnly
-		st.Disk = info.Workdir
+		st.AllowDirs = dirs
+		if len(dirs) > 0 {
+			st.Disk = strings.Join(dirs, ", ")
+		} else {
+			st.Disk = info.Workdir
+		}
 		return st
 	}
 	if h.Approval && !t.d.fleetOrLocal().ApprovalAllowed(ctx, h.Name) {
@@ -369,7 +383,12 @@ func (t *serversTool) renderOverview(statuses []hostStatus, cached bool) *mcp.Ca
 			item["mem_percent"] = st.Mem
 		}
 		if st.Agent && st.Disk != "" {
-			item["workdir"] = st.Disk
+			if len(st.AllowDirs) > 0 {
+				item["workdir"] = st.AllowDirs[0]
+				item["allow_dirs"] = st.AllowDirs
+			} else {
+				item["workdir"] = st.Disk
+			}
 		} else if st.Disk != "" {
 			item["root_disk"] = st.Disk
 		}
@@ -394,6 +413,7 @@ func (t *serversTool) detail(cc *mcp.CallContext, target targetInfo) (*mcp.CallT
 			Shell     string   `json:"shell"`
 			Version   string   `json:"version"`
 			Workdir   string   `json:"workdir"`
+			AllowDirs []string `json:"allow_dirs"`
 			AllowExec bool     `json:"allow_exec"`
 			ReadOnly  bool     `json:"read_only"`
 			GuideDocs []string `json:"guide_docs"`
@@ -401,16 +421,43 @@ func (t *serversTool) detail(cc *mcp.CallContext, target targetInfo) (*mcp.CallT
 		if err := t.d.fleetOrLocal().AgentCall(cc.Ctx, target.name, "system.info", struct{}{}, &info); err != nil {
 			return mcp.ToolError("[%s] Agent 不可用：%v", target.name, err), nil
 		}
+		dirs := info.AllowDirs
+		if len(dirs) == 0 && len(target.host.AllowDirs) > 0 {
+			dirs = append([]string(nil), target.host.AllowDirs...)
+		}
+		if len(dirs) == 0 && info.Workdir != "" {
+			dirs = []string{info.Workdir}
+		}
 		status := "禁用"
 		if info.AllowExec {
 			status = "启用"
 		}
-		result := map[string]any{"target": target.name, "os": info.OS, "shell": info.Shell, "agent_version": info.Version, "workdir": info.Workdir, "command_execution": info.AllowExec}
+		result := map[string]any{
+			"target":            target.name,
+			"os":                info.OS,
+			"shell":             info.Shell,
+			"agent_version":     info.Version,
+			"workdir":           info.Workdir,
+			"allow_dirs":        dirs,
+			"command_execution": info.AllowExec,
+		}
 		if info.ReadOnly {
 			status = "禁用（只读安全模式）"
 			result["read_only"] = true
 		}
-		text := fmt.Sprintf("%s Agent %s\n工作目录：%s\nShell：%s\n命令执行：%s", info.OS, info.Name, info.Workdir, info.Shell, status)
+		workdirLine := "工作目录：" + info.Workdir
+		if len(dirs) > 1 {
+			formatted := make([]string, 0, len(dirs))
+			for i, d := range dirs {
+				if i == 0 {
+					formatted = append(formatted, d+"（默认）")
+				} else {
+					formatted = append(formatted, d)
+				}
+			}
+			workdirLine = fmt.Sprintf("授权工作目录（%d 个）：%s", len(dirs), strings.Join(formatted, "、"))
+		}
+		text := fmt.Sprintf("%s Agent %s\n%s\nShell：%s\n命令执行：%s", info.OS, info.Name, workdirLine, info.Shell, status)
 		if len(info.GuideDocs) > 0 {
 			result["guide_docs"] = info.GuideDocs
 			text += fmt.Sprintf("\n检测到项目规范/交接文档：%s（修改前建议先用 read 查看）", strings.Join(info.GuideDocs, "、"))

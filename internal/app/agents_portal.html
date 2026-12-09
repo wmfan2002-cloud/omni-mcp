@@ -518,6 +518,130 @@
       max-width: 72%;
       text-align: right;
     }
+    .nc-spec-row.is-dirs {
+      align-items: flex-start;
+    }
+    .dir-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 4px;
+      max-width: 74%;
+      min-width: 0;
+    }
+    .dir-pill {
+      display: inline-block;
+      max-width: 100%;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--fg);
+      font-size: 11.5px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .table-dirs {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      max-width: 320px;
+    }
+
+    /* Static Bearer Token Section */
+    .token-box {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      overflow: hidden;
+      margin-bottom: 24px;
+    }
+    .token-head {
+      padding: 14px 20px;
+      background: var(--surface-alt);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .token-sub {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-top: 2px;
+    }
+    .token-list {
+      display: flex;
+      flex-direction: column;
+    }
+    .token-row {
+      padding: 15px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .token-row:last-child { border-bottom: none; }
+    .token-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .token-name-badge {
+      padding: 3px 9px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      border: 1px solid var(--accent-border);
+      color: var(--accent-bright);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .token-scope {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .token-secret {
+      padding: 5px 10px;
+      border-radius: 7px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--fg);
+      font-size: 12.5px;
+      max-width: 340px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .token-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .btn-sm {
+      height: 31px;
+      padding: 0 11px;
+      font-size: 12px;
+    }
+    .token-empty {
+      padding: 18px 20px;
+      font-size: 12.5px;
+      color: var(--text);
+      line-height: 1.65;
+    }
+    .token-empty code {
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--accent-bright);
+    }
 
     /* Table Mode */
     table { width: 100%; border-collapse: collapse; text-align: left; }
@@ -667,6 +791,7 @@
 
       <nav class="topnav" aria-label="页面导航">
         <a href="#overview">机群态势</a>
+        <a href="#tokens">静态令牌</a>
         <a href="#fleet">受控节点</a>
         <a href="#onboarding">新增配对</a>
         <a href="/">返回 Hub 首页</a>
@@ -735,6 +860,24 @@
           </div>
         </div>
       </div>
+    </section>
+
+    <!-- Static Bearer Token Card -->
+    <section id="tokens" class="token-box" aria-label="静态 Bearer Token">
+      <div class="token-head">
+        <div>
+          <div class="toolbar-title">MCP 静态 Bearer Token（本地 Coding Agent 直连凭证）</div>
+          <div class="token-sub">
+            供 Claude Code、OpenAI Codex、Cursor 或浏览器扩展挂载
+            <span id="mcpEndpointInline" class="mono" style="color:var(--accent-bright)">__OMNI_PORTAL_BASE__/mcp</span>
+          </div>
+        </div>
+        <div class="token-actions">
+          <button type="button" id="copyMcpUrlBtn" class="btn btn-sm">复制 /mcp 地址</button>
+          <button type="button" id="toggleTokensBtn" class="btn btn-sm" style="display:none">显示令牌</button>
+        </div>
+      </div>
+      <div id="tokensContainer"></div>
     </section>
 
     <!-- Pending Pairing Approval Deck -->
@@ -818,6 +961,8 @@
     let searchQuery = "";
     let confirmRevokeName = null;
     let confirmRevokeTimer = null;
+    let tokensVisible = false;
+    let revealedTokensMap = null;
 
     function esc(s) {
       return String(s ?? "").replace(/[&<>"']/g, c => ({
@@ -878,6 +1023,152 @@
         return '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="13" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>';
       }
       return '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3"/><path d="M13 15h4"/></svg>';
+    }
+
+    function deviceDirs(d) {
+      if (Array.isArray(d && d.allow_dirs) && d.allow_dirs.length > 0) {
+        return d.allow_dirs;
+      }
+      if (d && d.workdir) {
+        return [d.workdir];
+      }
+      return [];
+    }
+
+    function deviceCap(d, shortMode) {
+      if (!d || !d.online) {
+        return (d && d.os) || (shortMode ? "—" : "未上报系统信息");
+      }
+      if (d.read_only) {
+        return (d.os || "—") + " · 只读安全模式";
+      }
+      if (d.allow_exec) {
+        return (d.os || "—") + " · 文件 + 终端执行";
+      }
+      return (d.os || "—") + (shortMode ? " · 仅沙箱读写" : " · 仅沙箱文件读写");
+    }
+
+    async function ensureRevealedTokens() {
+      if (revealedTokensMap) return revealedTokensMap;
+      const data = await apiPost("/agents/api/tokens", {});
+      const list = Array.isArray(data.tokens) ? data.tokens : [];
+      const map = {};
+      list.forEach((item, idx) => {
+        const key = (item.name || "static") + "#" + idx;
+        map[key] = item.token || "";
+        if (!map[item.name || "static"]) {
+          map[item.name || "static"] = item.token || "";
+        }
+      });
+      revealedTokensMap = map;
+      return map;
+    }
+
+    function renderStaticTokens(state) {
+      const metas = Array.isArray(state && state.static_tokens) ? state.static_tokens : [];
+      const toggleBtn = document.getElementById("toggleTokensBtn");
+      const box = document.getElementById("tokensContainer");
+      const mcpURL = (PORTAL_BASE || location.origin).replace(/\/+$/, "") + "/mcp";
+      const epEl = document.getElementById("mcpEndpointInline");
+      if (epEl) epEl.textContent = mcpURL;
+
+      if (!metas.length) {
+        if (toggleBtn) toggleBtn.style.display = "none";
+        box.innerHTML = `
+          <div class="token-empty">
+            当前服务端 <code>config.yaml</code> 尚未配置 <code>auth.static_tokens</code>。如需为 Claude Code / Codex / Cursor 配置免 OAuth 长期令牌，可在服务器运行
+            <code class="mono">omni-mcp gen-token</code> 并将结果写入 <code>auth.static_tokens</code> 后重启服务，即可在此一键查看与复制。
+          </div>
+        `;
+        return;
+      }
+
+      if (toggleBtn) {
+        toggleBtn.style.display = "";
+        toggleBtn.textContent = tokensVisible ? "隐藏令牌" : "显示令牌";
+      }
+
+      box.innerHTML = `
+        <div class="token-list">
+          ${metas.map((m, idx) => {
+            const name = m.name || "static";
+            const key = name + "#" + idx;
+            const scope = Array.isArray(m.allowed_targets) && m.allowed_targets.length > 0
+              ? ("限定节点: " + m.allowed_targets.join(", "))
+              : "适用全部在线节点";
+            const secret = (tokensVisible && revealedTokensMap && (revealedTokensMap[key] || revealedTokensMap[name]))
+              ? (revealedTokensMap[key] || revealedTokensMap[name])
+              : "••••••••••••••••••••••••••••";
+            return `
+              <div class="token-row">
+                <div class="token-meta">
+                  <span class="token-name-badge mono">${esc(name)}</span>
+                  <span class="token-secret mono" title="${tokensVisible ? esc(secret) : "点击右侧显示或复制"}">${esc(secret)}</span>
+                  <span class="token-scope">${esc(scope)}</span>
+                </div>
+                <div class="token-actions">
+                  <button type="button" class="btn btn-primary btn-sm" data-copy-tok="${esc(key)}" data-tok-name="${esc(name)}">复制 Token</button>
+                  <button type="button" class="btn btn-sm" data-copy-claude="${esc(key)}" data-tok-name="${esc(name)}">复制 Claude Code 命令</button>
+                  <button type="button" class="btn btn-sm" data-copy-json="${esc(key)}" data-tok-name="${esc(name)}">复制 MCP JSON</button>
+                </div>
+              </div>
+            `;
+          }).join("")}
+        </div>
+      `;
+
+      const resolveSecret = async (btn) => {
+        const map = await ensureRevealedTokens();
+        return map[btn.dataset.copyTok || btn.dataset.copyClaude || btn.dataset.copyJson] || map[btn.dataset.tokName] || "";
+      };
+
+      box.querySelectorAll("[data-copy-tok]").forEach(btn => {
+        btn.onclick = async () => {
+          try {
+            const tok = await resolveSecret(btn);
+            if (!tok) throw new Error("未读取到有效令牌");
+            await navigator.clipboard.writeText(tok);
+            showToast("已复制静态 Bearer Token (" + btn.dataset.tokName + ")");
+          } catch (err) {
+            showToast(err.message || "复制失败", true);
+          }
+        };
+      });
+
+      box.querySelectorAll("[data-copy-claude]").forEach(btn => {
+        btn.onclick = async () => {
+          try {
+            const tok = await resolveSecret(btn);
+            if (!tok) throw new Error("未读取到有效令牌");
+            const cmd = `claude mcp add --transport http omni-mcp ${mcpURL} --header "Authorization: Bearer ${tok}"`;
+            await navigator.clipboard.writeText(cmd);
+            showToast("已复制 Claude Code 接入命令");
+          } catch (err) {
+            showToast(err.message || "复制失败", true);
+          }
+        };
+      });
+
+      box.querySelectorAll("[data-copy-json]").forEach(btn => {
+        btn.onclick = async () => {
+          try {
+            const tok = await resolveSecret(btn);
+            if (!tok) throw new Error("未读取到有效令牌");
+            const snippet = JSON.stringify({
+              mcpServers: {
+                "omni-mcp": {
+                  url: mcpURL,
+                  headers: { Authorization: "Bearer " + tok }
+                }
+              }
+            }, null, 2);
+            await navigator.clipboard.writeText(snippet);
+            showToast("已复制 Cursor / IDE MCP JSON 配置");
+          } catch (err) {
+            showToast(err.message || "复制失败", true);
+          }
+        };
+      });
     }
 
     async function approvePair(code) {
@@ -979,6 +1270,7 @@
         }
         renderOnboardCmd();
       }
+      renderStaticTokens(state);
 
       // Pending Pairings
       const pendingSec = document.getElementById("pendingSection");
@@ -1030,7 +1322,7 @@
         if (statusFilter === "online" && !d.online) return false;
         if (statusFilter === "offline" && d.online) return false;
         if (searchQuery) {
-          const hay = ((d.name || "") + " " + (d.os || "") + " " + (d.workdir || "") + " " + (d.approved_by || "")).toLowerCase();
+          const hay = ((d.name || "") + " " + (d.os || "") + " " + deviceDirs(d).join(" ") + " " + (d.approved_by || "")).toLowerCase();
           if (!hay.includes(searchQuery.toLowerCase())) return false;
         }
         return true;
@@ -1064,9 +1356,12 @@
           <div class="node-cards-grid">
             ${filtered.map(d => {
               const isConfirm = confirmRevokeName === d.name;
-              const cap = d.online
-                ? ((d.os || "—") + " · " + (d.allow_exec ? "文件 + 终端执行" : "仅沙箱文件读写"))
-                : (d.os || "未上报系统信息");
+              const dirs = deviceDirs(d);
+              const dirLabel = dirs.length > 1 ? ("授权工作目录 (" + dirs.length + ")") : "授权工作目录";
+              const dirHtml = dirs.length
+                ? `<div class="dir-stack">${dirs.map(p => `<span class="dir-pill mono" title="${esc(p)}">${esc(p)}</span>`).join("")}</div>`
+                : `<span class="nc-spec-v mono">—</span>`;
+              const cap = deviceCap(d, false);
               const src = d.source === "hub"
                 ? ("Hub 配对签发" + (d.approved_by ? (" (" + d.approved_by + ")") : ""))
                 : "服务端静态配置 (agent.env)";
@@ -1090,9 +1385,9 @@
                       <span class="nc-spec-k">系统与执行能力</span>
                       <span class="nc-spec-v">${esc(cap)}</span>
                     </div>
-                    <div class="nc-spec-row">
-                      <span class="nc-spec-k">授权工作目录</span>
-                      <span class="nc-spec-v mono" title="${esc(d.workdir || "")}">${esc(d.workdir || "—")}</span>
+                    <div class="nc-spec-row${dirs.length > 1 ? " is-dirs" : ""}">
+                      <span class="nc-spec-k">${esc(dirLabel)}</span>
+                      ${dirHtml}
                     </div>
                     <div class="nc-spec-row">
                       <span class="nc-spec-k">凭证签发来源</span>
@@ -1120,9 +1415,11 @@
             <tbody>
               ${filtered.map(d => {
                 const isConfirm = confirmRevokeName === d.name;
-                const cap = d.online
-                  ? ((d.os || "—") + " · " + (d.allow_exec ? "文件 + 终端执行" : "仅沙箱读写"))
-                  : (d.os || "—");
+                const dirs = deviceDirs(d);
+                const tableDirHtml = dirs.length
+                  ? `<div class="table-dirs">${dirs.map(p => `<div class="cell-path mono" title="${esc(p)}">${esc(p)}</div>`).join("")}</div>`
+                  : `<div class="cell-path mono">—</div>`;
+                const cap = deviceCap(d, true);
                 const src = d.source === "hub"
                   ? ("Hub 配对" + (d.approved_by ? (" · " + d.approved_by) : ""))
                   : "静态环境变量";
@@ -1137,7 +1434,7 @@
                       <div class="sub-line">${d.online ? "WSS 隧道活跃" : esc(fmtRelTime(d.last_seen_at))}</div>
                     </td>
                     <td class="hide-sm">${esc(cap)}</td>
-                    <td class="hide-sm"><div class="cell-path mono" title="${esc(d.workdir || "")}">${esc(d.workdir || "—")}</div></td>
+                    <td class="hide-sm">${tableDirHtml}</td>
                     <td class="hide-sm">${esc(src)}</td>
                     <td style="text-align:right;">${action}</td>
                   </tr>
@@ -1190,6 +1487,25 @@
 
     document.getElementById("copyHubBaseBtn").onclick = () => {
       navigator.clipboard.writeText(PORTAL_BASE).then(() => showToast("已复制 Hub 地址")).catch(() => {});
+    };
+
+    document.getElementById("copyMcpUrlBtn").onclick = () => {
+      const mcpURL = (PORTAL_BASE || location.origin).replace(/\/+$/, "") + "/mcp";
+      navigator.clipboard.writeText(mcpURL).then(() => showToast("已复制 /mcp 接入地址")).catch(() => {});
+    };
+
+    document.getElementById("toggleTokensBtn").onclick = async () => {
+      try {
+        if (!tokensVisible) {
+          await ensureRevealedTokens();
+          tokensVisible = true;
+        } else {
+          tokensVisible = false;
+        }
+        if (latestState) renderStaticTokens(latestState);
+      } catch (err) {
+        showToast(err.message || "读取令牌失败", true);
+      }
     };
 
     document.querySelectorAll("[data-status-filter]").forEach(btn => {

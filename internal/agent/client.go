@@ -159,6 +159,16 @@ func (c *Client) Close() {
 	c.roots = nil
 }
 
+func (c *Client) rootPaths() []string {
+	out := make([]string, 0, len(c.roots))
+	for _, r := range c.roots {
+		if name := strings.TrimSpace(r.Name()); name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 func (c *Client) Run(ctx context.Context) error {
 	delay := time.Second
 	for {
@@ -222,7 +232,18 @@ func (c *Client) runSession(ctx context.Context) error {
 	}()
 	conn.SetReadLimit(maxAgentMessageBytes)
 	root := c.roots[0].Name()
-	if err := c.write(sessionCtx, conn, message{Type: "hello", Name: c.opts.Name, Version: c.opts.Version, OS: runtime.GOOS, Shell: agentShellName(runtime.GOOS), Workdir: root, AllowExec: c.opts.AllowExec && !c.opts.ReadOnly, ReadOnly: c.opts.ReadOnly}); err != nil {
+	allDirs := c.rootPaths()
+	if err := c.write(sessionCtx, conn, message{
+		Type:      "hello",
+		Name:      c.opts.Name,
+		Version:   c.opts.Version,
+		OS:        runtime.GOOS,
+		Shell:     agentShellName(runtime.GOOS),
+		Workdir:   root,
+		AllowDirs: allDirs,
+		AllowExec: c.opts.AllowExec && !c.opts.ReadOnly,
+		ReadOnly:  c.opts.ReadOnly,
+	}); err != nil {
 		return err
 	}
 	_, payload, err := conn.Read(sessionCtx)
@@ -240,7 +261,7 @@ func (c *Client) runSession(ctx context.Context) error {
 		return fmt.Errorf("Hub rejected Agent registration")
 	}
 	c.log.Info("已连接 Omni MCP Hub", "name", c.opts.Name, "allowed_dirs", len(c.roots), "exec_enabled", c.opts.AllowExec && !c.opts.ReadOnly, "read_only", c.opts.ReadOnly)
-	c.emit(Event{Kind: "connected", Summary: root})
+	c.emit(Event{Kind: "connected", Summary: strings.Join(allDirs, ", ")})
 	var writes sync.Mutex
 	semaphore := make(chan struct{}, 4)
 	var inflight sync.Map

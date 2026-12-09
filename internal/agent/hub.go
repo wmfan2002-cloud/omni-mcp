@@ -240,7 +240,53 @@ func readHello(ctx context.Context, conn *websocket.Conn) (Info, error) {
 	if strings.ContainsAny(info.Workdir, "\r\n\x00") {
 		return Info{}, fmt.Errorf("Agent working directory contains invalid characters")
 	}
+	dirs, err := validateHelloAllowDirs(info.OS, info.Workdir, incoming.AllowDirs)
+	if err != nil {
+		return Info{}, err
+	}
+	info.AllowDirs = dirs
 	return info, nil
+}
+
+func validateHelloAllowDirs(goos, primaryWorkdir string, rawDirs []string) ([]string, error) {
+	isValidAbs := func(p string) bool {
+		if p == "" || strings.ContainsAny(p, "\r\n\x00") {
+			return false
+		}
+		if goos == "windows" {
+			return windowsAbsolutePath.MatchString(p)
+		}
+		return filepath.IsAbs(p)
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, max(1, len(rawDirs)))
+	addDir := func(d string) error {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			return nil
+		}
+		if !isValidAbs(d) {
+			return fmt.Errorf("Agent allowed directory %q is invalid", d)
+		}
+		key := d
+		if goos == "windows" {
+			key = strings.ToLower(d)
+		}
+		if !seen[key] {
+			seen[key] = true
+			out = append(out, d)
+		}
+		return nil
+	}
+	if err := addDir(primaryWorkdir); err != nil {
+		return nil, err
+	}
+	for i := 0; i < len(rawDirs) && len(out) < 64; i++ {
+		if err := addDir(rawDirs[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 var windowsAbsolutePath = regexp.MustCompile(`(?i)^(?:[a-z]:[\\/]|\\\\[^\\/]+[\\/][^\\/]+[\\/])`)
