@@ -24,11 +24,12 @@ import (
 )
 
 const (
-	maxWSMessageBytes    = 8 << 20
-	maxStoredResponseLen = 48_000
-	maxRetainedTasks     = 200
-	helloTimeout         = 12 * time.Second
-	rpcDispatchTimeout   = 25 * time.Second
+	maxWSMessageBytes       = 8 << 20
+	maxStoredResponseLen    = 48_000
+	maxRetainedTasks        = 200
+	helloTimeout            = 12 * time.Second
+	rpcDispatchTimeout      = 90 * time.Second
+	defaultHeartbeatTimeout = 60 * time.Second
 )
 
 var validBrowserNameRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
@@ -134,11 +135,12 @@ func (t TaskSnapshot) IsTerminal() bool {
 
 // Options 配置浏览器桥接管理器。
 type Options struct {
-	ServerVersion  string
-	AuthVerifier   func(rawToken string) bool
-	DeviceVerifier func(name, rawToken string) bool
-	OnDeviceSeen   func(name, osLabel string)
-	Log            *slog.Logger
+	ServerVersion    string
+	HeartbeatTimeout time.Duration
+	AuthVerifier     func(rawToken string) bool
+	DeviceVerifier   func(name, rawToken string) bool
+	OnDeviceSeen     func(name, osLabel string)
+	Log              *slog.Logger
 }
 
 type wsMessage struct {
@@ -239,6 +241,9 @@ func NewManager(opts Options) *Manager {
 	log := opts.Log
 	if log == nil {
 		log = slog.Default()
+	}
+	if opts.HeartbeatTimeout <= 0 {
+		opts.HeartbeatTimeout = defaultHeartbeatTimeout
 	}
 	return &Manager{
 		opts:    opts,
@@ -388,8 +393,14 @@ func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		"tabs", len(client.tabs), "default_mcp", client.defaultMCPApp)
 
 	for {
-		_, payload, err := conn.Read(ctx)
+		readCtx, cancelRead := context.WithTimeout(ctx, m.opts.HeartbeatTimeout)
+		_, payload, err := conn.Read(readCtx)
+		cancelRead()
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				m.log.Warn("浏览器插件心跳超时，关闭失联连接", "name", client.name,
+					"timeout", m.opts.HeartbeatTimeout)
+			}
 			if !errors.Is(err, context.Canceled) {
 				m.log.Info("Gemini 浏览器插件已断开", "name", client.name, "err", err)
 			}

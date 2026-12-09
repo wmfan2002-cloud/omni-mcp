@@ -47,6 +47,9 @@ type HTTPTransport struct {
 	opt  HTTPOptions
 	log  *slog.Logger
 	host string
+	stop chan struct{}
+	done chan struct{}
+	once sync.Once
 
 	mu       sync.Mutex
 	sessions map[string]*session
@@ -63,7 +66,10 @@ func NewHTTPTransport(srv *Server, opt HTTPOptions) *HTTPTransport {
 	if u, err := url.Parse(opt.BaseURL); err == nil {
 		host = u.Host
 	}
-	t := &HTTPTransport{srv: srv, opt: opt, log: opt.Log, host: host, sessions: map[string]*session{}}
+	t := &HTTPTransport{
+		srv: srv, opt: opt, log: opt.Log, host: host,
+		stop: make(chan struct{}), done: make(chan struct{}), sessions: map[string]*session{},
+	}
 	go t.reap()
 	return t
 }
@@ -71,16 +77,31 @@ func NewHTTPTransport(srv *Server, opt HTTPOptions) *HTTPTransport {
 func (t *HTTPTransport) reap() {
 	tick := time.NewTicker(time.Minute)
 	defer tick.Stop()
-	for range tick.C {
-		cutoff := time.Now().Add(-t.opt.SessionTTL)
-		t.mu.Lock()
-		for id, s := range t.sessions {
-			if s.lastSeen.Before(cutoff) {
-				delete(t.sessions, id)
+	defer close(t.done)
+	for {
+		select {
+		case <-t.stop:
+			return
+		case <-tick.C:
+			cutoff := time.Now().Add(-t.opt.SessionTTL)
+			t.mu.Lock()
+			for id, s := range t.sessions {
+				if s.lastSeen.Before(cutoff) {
+					delete(t.sessions, id)
+				}
 			}
+			t.mu.Unlock()
 		}
-		t.mu.Unlock()
 	}
+}
+
+// Close stops the session reaper and releases in-memory session records during server shutdown.
+func (t *HTTPTransport) Close() {
+	t.once.Do(func() { close(t.stop) })
+	<-t.done
+	t.mu.Lock()
+	t.sessions = map[string]*session{}
+	t.mu.Unlock()
 }
 
 func (t *HTTPTransport) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -264,13 +285,8 @@ func (t *HTTPTransport) handleGet(w http.ResponseWriter, r *http.Request) {
 		httpError(w, http.StatusInternalServerError, "当前服务端不支持流式响应")
 		return
 	}
-	if id := r.Header.Get(headerSessionID); id != "" {
-		t.mu.Lock()
-		if s, ok := t.sessions[id]; ok {
-			s.lastSeen = time.Now()
-		}
-		t.mu.Unlock()
-	}
+	sessionID := r.Header.Get(headerSessionID)
+	t.touchSession(sessionID)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache, no-store")
 	w.Header().Set("Connection", "keep-alive")
@@ -290,8 +306,20 @@ func (t *HTTPTransport) handleGet(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			flusher.Flush()
+			t.touchSession(sessionID)
 		}
 	}
+}
+
+func (t *HTTPTransport) touchSession(id string) {
+	if id == "" {
+		return
+	}
+	t.mu.Lock()
+	if s := t.sessions[id]; s != nil {
+		s.lastSeen = time.Now()
+	}
+	t.mu.Unlock()
 }
 
 func (t *HTTPTransport) handleDelete(w http.ResponseWriter, r *http.Request) {

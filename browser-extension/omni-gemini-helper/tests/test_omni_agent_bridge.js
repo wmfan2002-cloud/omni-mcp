@@ -275,6 +275,7 @@ function runTests(test) {
     });
 
     assert.strictEqual(dispRes.accepted, true, `dispatch failed: ${JSON.stringify(dispRes)}`);
+    assert.strictEqual(mockEngine.omniManagedTaskActive, true, 'bridge must mark managed turns against generic stall auto-recovery');
     assert.strictEqual(dispRes.mention_chip_selected, true, 'must select @omni-mcp Connected App chip');
     assert.strictEqual(sendClicked, true, 'must click Send button');
     assert.strictEqual(editor.children.length >= 1, true, 'must preserve chip child node when appending prompt');
@@ -306,6 +307,49 @@ function runTests(test) {
     assert.strictEqual(completedMsg.allow_clicks, 2, 'must report exact delta of auto-allow clicks');
     assert.strictEqual(completedMsg.conversation_id, 'chat:chat_parallel_01');
     assert.ok(completedMsg.response_text.includes('【任务完成】'));
+    assert.strictEqual(mockEngine.omniManagedTaskActive, false, 'completion must release stall-recovery suppression');
+    bridge.destroy();
+  });
+
+  test('content bridge: a requested Chat/Task mode must be confirmed before any prompt is sent', async () => {
+    let timerId = 0;
+    const editor = makeSimpleElement('DIV', {
+      className: 'ql-editor textarea new-input-ui',
+      attrs: { contenteditable: 'true', role: 'textbox' }
+    });
+    const doc = {
+      nodeType: 9,
+      title: 'Gemini',
+      body: {
+        nodeType: 1,
+        querySelectorAll(selector) {
+          if (selector.includes('ql-editor') || selector.includes('contenteditable')) return [editor];
+          return [];
+        }
+      },
+      querySelectorAll() { return []; }
+    };
+    const win = {
+      location: { href: 'https://gemini.google.com/app', hostname: 'gemini.google.com' },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' })
+    };
+    const bridge = createOmniContentBridge({
+      doc,
+      win,
+      timers: {
+        setTimeout(fn) { const id = ++timerId; queueMicrotask(fn); return id; },
+        clearTimeout() {},
+        setInterval() { return ++timerId; },
+        clearInterval() {}
+      },
+      engine: { stats: { allowCount: 0, continueCount: 0 }, settings: { idleSettleMs: 1200 }, addLog() {}, scan() {} },
+      sendToBackground(_msg, callback) { if (callback) callback({ ok: true }); }
+    });
+
+    const result = await bridge.dispatchTask({ task_id: 'gwt_mode_missing', mode: 'task', use_mention: false, prompt: '执行任务' });
+    assert.strictEqual(result.accepted, false, 'dispatch must fail when the requested mode cannot be located');
+    assert.ok(result.error.includes('TASK'), `expected a mode error, got ${result.error}`);
+    assert.strictEqual(E.readPromptInputText(editor), '', 'must not place or send a prompt in the page default mode');
     bridge.destroy();
   });
 
@@ -556,6 +600,86 @@ function runTests(test) {
     assert.strictEqual(tabB.dispatchedParams.mcp_app, 'omni-mcp', 'Task B uses explicit @omni-mcp');
 
     bgBridge.destroy();
+  });
+
+  test('bg bridge: a slow Gemini tab does not serialize dispatches for other worker tabs', async () => {
+    const openTabs = [{ id: 1, windowId: 1, url: 'https://gemini.google.com/app', title: 'Gemini', active: false, status: 'complete' }];
+    const dispatchedTabIds = [];
+    let releaseFirstDispatch;
+    const mockChrome = {
+      runtime: { lastError: null },
+      storage: {
+        local: {
+          get(_keys, callback) {
+            callback({ [D.STORAGE_KEY]: D.mergeSettings({
+              omniBridgeEnabled: true,
+              omniAutoOpenTabs: true,
+              omniMaxParallelTabs: 3,
+              omniDefaultMcpApp: ''
+            }) });
+          },
+          set(_values, callback) { if (callback) callback(); }
+        }
+      },
+      tabs: {
+        query(_query, callback) { callback(openTabs.slice()); },
+        get(id, callback) { callback(openTabs.find((tab) => tab.id === id) || null); },
+        create(props, callback) {
+          const tab = { id: openTabs.length + 1, windowId: 1, url: props.url, title: 'Gemini', active: false, status: 'complete' };
+          openTabs.push(tab);
+          callback(tab);
+        },
+        update(_id, _props, callback) { if (callback) callback(); },
+        sendMessage(tabId, msg, callback) {
+          if (msg.type === 'GMAH_OMNI_TAB_PROBE') {
+            callback({ ok: true, status: { url: openTabs.find((tab) => tab.id === tabId).url, conversation_id: 'landing', busy: false, has_draft: false } });
+            return;
+          }
+          if (msg.type === 'GMAH_OMNI_DISPATCH') {
+            dispatchedTabIds.push(tabId);
+            if (msg.params.task_id === 'gwt_slow_a') {
+              releaseFirstDispatch = () => callback({ accepted: true, state: 'running', conversation_url: 'https://gemini.google.com/app/a' });
+              return;
+            }
+            callback({ accepted: true, state: 'running', conversation_url: 'https://gemini.google.com/app/b' });
+            return;
+          }
+          callback({ ok: true });
+        }
+      }
+    };
+    const bridge = createOmniBgBridge({
+      chromeApi: mockChrome,
+      staggerMs: 0,
+      timers: {
+        setTimeout(fn, ms) { return setTimeout(fn, Math.min(Number(ms) || 0, 10)); },
+        clearTimeout(id) { clearTimeout(id); },
+        setInterval() { return 1; },
+        clearInterval() {}
+      }
+    });
+
+    try {
+      const first = bridge.allocateAndDispatch({ task_id: 'gwt_slow_a', prompt: 'slow worker', use_mention: false });
+      for (let attempt = 0; attempt < 20 && !releaseFirstDispatch; attempt++) await new Promise((resolve) => setTimeout(resolve, 2));
+      assert.ok(releaseFirstDispatch, 'first task should reach its tab and wait on the simulated slow page');
+
+      const second = bridge.allocateAndDispatch({ task_id: 'gwt_fast_b', prompt: 'fast worker', use_mention: false });
+      const secondResult = await Promise.race([
+        second,
+        new Promise((resolve) => setTimeout(() => resolve(null), 100))
+      ]);
+      releaseFirstDispatch();
+      const firstResult = await first;
+
+      assert.ok(secondResult && secondResult.accepted, 'second worker should dispatch before the first page responds');
+      assert.ok(firstResult.accepted);
+      assert.strictEqual(dispatchedTabIds.length, 2);
+      assert.notStrictEqual(dispatchedTabIds[0], dispatchedTabIds[1], 'concurrent workers must reserve different tabs');
+    } finally {
+      if (releaseFirstDispatch) releaseFirstDispatch();
+      bridge.destroy();
+    }
   });
 
   test('bg bridge: enforces strict Chrome V8 WebIDL timer/fetch binding (zero Illegal invocation) & survives MV3 SW restart during pairing', async () => {
@@ -1666,6 +1790,11 @@ function runTests(test) {
     assert.strictEqual(submittedPrompt, 'first-unfocused-submit');
     assert.strictEqual(submittedVia, 'enter', 'must fall back to Enter key on .ql-editor when Send button remains aria-disabled');
     assert.strictEqual(popoverOpen, false, 'menu must remain cleanly closed after async Escape fade-out (zero re-toggle!)');
+    bgBridge.handleRuntimeMessage(
+      { type: 'GMAH_OMNI_TASK_UPDATE', task_id: 'gwt_v235_1', state: 'completed' },
+      { tab: { id: 88 } },
+      () => {}
+    );
 
     // Reset mock URL to /app landing and immediately run Dispatch 2: Hydrogen -> Carbon + Chat + High thinking level!
     mockWin.location.href = 'https://gemini.google.com/app';

@@ -223,6 +223,7 @@ func BuildWithOptions(cfg *config.Config, log *slog.Logger, opts BuildOptions) (
 		Handler: withRecover(withRequestLog(log, mux)),
 		Tools:   mcpSrv.ToolNames(),
 		Close: func() {
+			transport.Close()
 			browsers.Close()
 			agents.Close()
 			upMgr.Close()

@@ -160,3 +160,11 @@ func TestBrowserManagerDispatchParallelAndWait(t *testing.T) {
 		t.Errorf("t2 should use explicit mcp_app omni-mcp, got %q", snaps[1].ResponseText)
 	}
 }
+
+func TestBrowserManagerDefaultsToFiniteHeartbeatTimeout(t *testing.T) {
+	mgr := NewManager(Options{})
+	defer mgr.Close()
+	if mgr.opts.HeartbeatTimeout <= 0 {
+		t.Fatal("browser connection must have a finite heartbeat timeout")
+	}
+}

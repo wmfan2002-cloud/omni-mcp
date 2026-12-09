@@ -114,7 +114,7 @@ tool_timeout_sec = 1800
 2. 在跳转出的 OAuth 登录页输入管理员账号密码完成一次授权。
 3. **Gemini Web 接入注意**：部分版本的 Gemini Web 在校验自定义 MCP URL 时会先发一次不带令牌的 `initialize` 探测请求；若校验报 401，请在 Hub `config.yaml` 中将 `auth.allow_unauthenticated_initialize` 设为 `true`（仅放行匿名读取 `serverInfo`，工具列表与调用依然强制鉴权）。
 
-## 配套浏览器插件与多标签页 Gemini 4 并行开发（`gemini_web` · v2.3.7）
+## 配套浏览器插件与多标签页 Gemini 4 并行开发（`gemini_web` · v2.3.8）
 
 **无需人工把任务复制到网页版 Gemini**：只要浏览器加载并配对了 `Omni-MCP Gemini Parallel Helper` 扩展，任何接入同一 `omni-mcp` 的本地主控 Agent（Claude Code / Codex / Cursor）即可直接调用 `gemini_web` 工具全自动并发派单。
 
@@ -162,6 +162,8 @@ tool_timeout_sec = 1800
   ]
 }
 ```
+
+`timeout_sec` 只限制 MCP 调用等待并在到时返回进度快照，不会停止 Gemini 任务；只有 `action="cancel"` 会请求取消。扩展自动停滞恢复不会停止或重发由 `gemini_web` 管理的任务。
 
 ### `gemini_web` 支持的模式、模型与思考档位参数
 

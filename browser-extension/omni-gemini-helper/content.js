@@ -2924,6 +2924,9 @@
       this.stallRecoveryCount = 0;
       this.stallRecoveryBlockedFp = null;
       this.stallRecoveryBaselineFp = null;
+      // Tasks submitted by Omni are supervised by the bridge. A generic idle timer must not
+      // stop their Gemini turn and send an unrelated recovery prompt while the agent is working.
+      this.omniManagedTaskActive = false;
 
       // Default model lock & auto-switch guard state
       this.detectedModel = '';
@@ -3928,6 +3931,10 @@
     stepStallRecovery(now, turns, searchRoots, stallInfo) {
       const isManualActive = Boolean(this.stallRecovery && this.stallRecovery.manual);
       if (this.circuitBreaker.tripped && this.circuitBreaker.reasonCode === 'emergency_stop') {
+        this.stallRecovery = null;
+        return null;
+      }
+      if (!isManualActive && this.omniManagedTaskActive) {
         this.stallRecovery = null;
         return null;
       }

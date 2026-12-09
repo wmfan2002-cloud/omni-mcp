@@ -2412,6 +2412,44 @@ function runTests(test) {
     void resolvedCount;
   });
 
+  test('stall auto-recovery never stops or resubmits an Omni-managed task without an explicit action', () => {
+    const { doc, win } = createMockEnv('https://gemini.google.com/app/omni-managed-stall');
+    let now = 2500000;
+    addTurn(doc, '正在执行较长时间的任务...');
+    doc.body.appendChild(doc.createElement('div', {
+      attrs: { role: 'status' },
+      text: '正在连接 MCP 工具...'
+    }));
+    const stopBtn = doc.createElement('button', {
+      className: 'send-button stop',
+      attrs: { 'aria-label': '停止生成' },
+      rect: { width: 36, height: 36 }
+    });
+    doc.body.appendChild(stopBtn);
+
+    const engine = new GmahEngine({
+      doc,
+      win,
+      now: () => now,
+      settings: {
+        stallAlertEnabled: false,
+        stallAutoRecoverEnabled: true,
+        stallAutoRecoverMinutes: 1,
+        stallAutoRecoverPrompt: '继续'
+      }
+    });
+    engine.omniManagedTaskActive = true;
+
+    engine.scanOnce();
+    now += 5 * 60 * 1000;
+    const result = engine.scanOnce();
+
+    assert.strictEqual(stopBtn.clickCount, 0, 'Omni supervision must not auto-click Gemini Stop');
+    assert.strictEqual(engine.getState().stallRecoveryActive, false, 'no automatic recovery flow should start');
+    assert.notStrictEqual(result.action, 'stall_recover_stop');
+    assert.notStrictEqual(result.action, 'stall_recover_sent');
+  });
+
   // 35. Stall auto-recovery safety guards: user draft protection, max retries cap + progress reset, quota guard, and Enter fallback
   test('stall auto-recovery protects user draft, enforces max recoveries cap, resets on progress, and supports Enter fallback', () => {
     const { doc, win } = createMockEnv('https://gemini.google.com/app/stall-guards');

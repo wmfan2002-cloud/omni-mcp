@@ -7,7 +7,7 @@
 
   const STORAGE_KEY = (D && D.STORAGE_KEY) || 'gmah_settings_v1';
   const PAIRING_STORAGE_KEY = 'gmah_omni_pairing_v1';
-  const EXTENSION_VERSION = '2.3.7';
+  const EXTENSION_VERSION = '2.3.8';
   const WS_HEARTBEAT_MS = 18000;
   const ACTIVE_TASK_WATCHDOG_MS = 1400;
   const DISPATCH_STAGGER_MS = 650;
@@ -1477,6 +1477,7 @@
     const tabCache = new Map(); // tabId -> TabInfo
     const reservedTabs = new Set(); // tabIds currently mid-allocation
     const taskToTab = new Map(); // taskId -> tabId
+    const cancelledPendingTasks = new Set();
     const pendingTaskUpdates = new Map(); // taskId -> latest ws task_update payload (flushed on WS ready)
     let activeTaskWatchdogTimer = null;
     let watchdogInFlight = false;
@@ -1769,6 +1770,8 @@
      * Returns null if scripting.executeScript is a no-op stub (e.g. unit test mocks) so content-script fallback runs.
      */
     async function orchestrateMainWorldDispatch(tabId, dispatchPayload, execSpec, isColdNewTab) {
+      const isCancelled = () => cancelledPendingTasks.has(String(dispatchPayload.task_id || '').trim());
+      const cancelledResult = () => ({ accepted: false, error: '任务在提交过程中已取消' });
       async function closeMenusAndSettle() {
         await execMainWorldStep(tabId, 'close_menus', { keepDiffRef: true });
         await waitMs(170);
@@ -1785,6 +1788,7 @@
       if (!prep || !prep.ok) {
         return { accepted: false, error: '未找到 Gemini 输入框（请确认已登录 gemini.google.com）' };
       }
+      if (isCancelled()) return cancelledResult();
       if (prep.hasDraft) {
         return { accepted: false, error: '当前标签页含有用户未发送草稿，已跳过以保护草稿' };
       }
@@ -1796,34 +1800,65 @@
         const missingMode = Boolean(execSpec.mode && !prep.hasModeControls && prep.userTurns === 0 && prep.asstTurns === 0);
         return missingModel || missingMode;
       };
-      if (needsHydration() && (isColdNewTab || (!prep.currentModel && !prep.hasModeControls))) {
-        for (let h = 0; h < 12 && needsHydration(); h++) {
-          await waitMs(140);
+      if (needsHydration()) {
+        // Model and mode controls hydrate independently. In particular, a loaded model label does
+        // not mean the Chat/Task pills have mounted yet on a cold background tab.
+        for (let h = 0; h < 30 && needsHydration(); h++) {
+          await waitMs(180);
           const nextPrep = await execMainWorldStep(tabId, 'prepare', { skipCloseMenus: true });
           if (nextPrep && nextPrep.ok) prep = nextPrep;
         }
       }
+      if (isCancelled()) return cancelledResult();
 
       const trace = [];
 
       // 1. Switch Mode (Chat / Task)
       if (execSpec.mode) {
         const m1 = await execMainWorldStep(tabId, 'switch_mode', { mode: execSpec.mode, retryAlt: false });
+        if (!m1) return null; // MAIN-world scripting unavailable; content-script fallback performs a verified switch.
+        if (!m1.ok) {
+          return {
+            accepted: false,
+            error: m1.reason === 'mode_controls_not_found'
+              ? `未找到 Gemini 的 Chat/Task 模式控件，无法按要求切换到 ${execSpec.mode.toUpperCase()} 模式`
+              : `Gemini 模式切换失败：${m1.reason || '无法确认目标模式'}`
+          };
+        }
         if (m1 && m1.already) {
           trace.push(`模式=${execSpec.mode}(已就绪)`);
         } else if (m1 && m1.clicked) {
-          await waitMs(220);
-          let mv = await execMainWorldStep(tabId, 'verify_mode', {});
-          if (!mv || mv.activeMode !== execSpec.mode) {
+          const waitForRequestedMode = async () => {
+            let latest = null;
+            for (let attempt = 0; attempt < 16; attempt++) {
+              latest = await execMainWorldStep(tabId, 'verify_mode', {});
+              if (latest && latest.activeMode === execSpec.mode) return latest;
+              await waitMs(140);
+            }
+            return latest;
+          };
+          let mv = await waitForRequestedMode();
+          if ((!mv || mv.activeMode !== execSpec.mode) && mv && mv.activeMode) {
+            // Retry only when the page positively reports that it stayed in the other mode.
+            // An unknown selected state is ambiguous; clicking again could toggle away from target.
             await execMainWorldStep(tabId, 'switch_mode', { mode: execSpec.mode, retryAlt: true });
-            await waitMs(220);
-            mv = await execMainWorldStep(tabId, 'verify_mode', {});
+            mv = await waitForRequestedMode();
           }
-          trace.push(`模式=${m1.before || '?'}->${(mv && mv.activeMode) || execSpec.mode}`);
+          if (!mv || mv.activeMode !== execSpec.mode) {
+            return {
+              accepted: false,
+              error: `Gemini 未确认切换到 ${execSpec.mode.toUpperCase()} 模式；当前检测为 ${mv && mv.activeMode ? mv.activeMode.toUpperCase() : '未知'}`
+            };
+          }
+          trace.push(`模式=${m1.before || '?'}->${mv.activeMode}`);
         } else {
-          trace.push(`模式=${execSpec.mode}(页面无切换栏)`);
+          return {
+            accepted: false,
+            error: `Gemini 未确认切换到 ${execSpec.mode.toUpperCase()} 模式`
+          };
         }
       }
+      if (isCancelled()) return cancelledResult();
 
       // 2. Switch Model (Carbon / Neon / Hydrogen / Auto / Pro / Thinking / Fast)
       if (execSpec.model) {
@@ -1861,6 +1896,7 @@
           trace.push(`模型切换器未找到(${execSpec.model})`);
         }
       }
+      if (isCancelled()) return cancelledResult();
 
       // 3. Switch Thinking Level (Low / Medium / High)
       if (execSpec.thinkingLevel) {
@@ -1917,12 +1953,14 @@
           trace.push(`思考档位=${execSpec.thinkingLevel}(切换器未找到)`);
         }
       }
+      if (isCancelled()) return cancelledResult();
 
       // Re-snapshot turn baseline after mode/model switch before typing prompt
       const preSendSnap = (await execMainWorldStep(tabId, 'prepare', { skipCloseMenus: true })) || prep;
       const mcpApp = String(dispatchPayload.mcp_app || '').trim().replace(/^@+/, '');
       const useMention = dispatchPayload.use_mention !== false && Boolean(mcpApp);
       const promptText = String(dispatchPayload.prompt || '').trim();
+      if (isCancelled()) return cancelledResult();
       let mentionSelected = false;
       let wroteLen = 0;
 
@@ -1955,11 +1993,16 @@
       if (wroteLen === 0) {
         return { accepted: false, error: `未能将任务文本写入输入框 (${trace.join(' · ')})` };
       }
+      if (isCancelled()) {
+        await execMainWorldStep(tabId, 'write_editor', { text: '', mode: 'clear' });
+        return cancelledResult();
+      }
 
       // 5. Click ↑ Send button & confirm genuine submission
       await waitMs(130);
       let sendRes = null;
       for (let i = 0; i < 12; i++) {
+        if (isCancelled()) return cancelledResult();
         sendRes = await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: i === 11 });
         if (sendRes && sendRes.ok) break;
         await waitMs(110);
@@ -1981,6 +2024,7 @@
           break;
         }
         if (step === 2 || step === 7 || step === 12) {
+          if (isCancelled()) return cancelledResult();
           const retrySend = await execMainWorldStep(tabId, 'click_send', {
             allowEnterFallback: true,
             alsoPressEnter: true
@@ -2284,26 +2328,32 @@
     }
 
     function allocateAndDispatch(params) {
-      const next = allocLock.then(() => doAllocateAndDispatch(params));
-      allocLock = next.catch(() => {});
-      return next;
+      // Serialize only slot/tab reservation. Page loading, mode selection, and prompt submission
+      // happen concurrently in their own tabs, so one slow Gemini page cannot block every worker.
+      const reservation = allocLock.then(() => reserveTaskTab(params));
+      allocLock = reservation.then(() => undefined, () => undefined);
+      return reservation.then((result) => {
+        if (!result || result.accepted === false) return result;
+        return dispatchReservedTask(result);
+      });
     }
 
-    async function doAllocateAndDispatch(params) {
+    async function reserveTaskTab(params) {
       const taskId = String((params && params.task_id) || '').trim();
       if (!taskId) {
         return { accepted: false, error: '缺少 task_id' };
       }
-
-      // Human-like anti-risk-control stagger across concurrent parallel tasks
-      const elapsedSinceLast = nowFn() - lastDispatchAt;
-      if (lastDispatchAt > 0 && elapsedSinceLast < staggerMs) {
-        await waitMs(staggerMs - elapsedSinceLast);
+      if (taskToTab.has(taskId)) {
+        return { accepted: false, error: `任务 ${taskId} 已经预留了浏览器标签页` };
       }
 
       const tabs = await collectLiveGeminiTabs();
       const maxParallel = Math.max(1, Number(settings.omniMaxParallelTabs) || 3);
-      const busyCount = tabs.filter((t) => t.busy || Boolean(t.active_task_id)).length;
+      const assignedTabIds = new Set(taskToTab.values());
+      const untrackedBusyCount = tabs.filter(
+        (t) => (t.busy || Boolean(t.active_task_id)) && !assignedTabIds.has(t.tab_id)
+      ).length;
+      const busyCount = taskToTab.size + untrackedBusyCount;
       if (busyCount >= maxParallel) {
         return {
           accepted: false,
@@ -2344,12 +2394,12 @@
         let contHit = null;
         if (requestedTabId > 0) {
           const byId = tabs.find((t) => t.tab_id === requestedTabId);
-          if (byId && (!wantSlug || tabMatchesContinuation(byId) || !extractConvSlug(byId.url))) {
+          if (byId && !reservedTabs.has(byId.tab_id) && !assignedTabIds.has(byId.tab_id) && (!wantSlug || tabMatchesContinuation(byId) || !extractConvSlug(byId.url))) {
             contHit = byId;
           }
         }
         if (!contHit && wantSlug) {
-          contHit = tabs.find((t) => tabMatchesContinuation(t) && !reservedTabs.has(t.tab_id)) || null;
+          contHit = tabs.find((t) => tabMatchesContinuation(t) && !reservedTabs.has(t.tab_id) && !assignedTabIds.has(t.tab_id)) || null;
         }
         if (contHit) {
           if (contHit.busy) {
@@ -2366,13 +2416,6 @@
           const reopened = await createBackgroundGeminiTab(wantConvUrl);
           targetTabId = reopened.id;
           createdColdTab = true;
-          reservedTabs.add(targetTabId);
-          try {
-            await waitForTabReady(targetTabId, NEW_TAB_READY_TIMEOUT_MS);
-          } catch (err) {
-            reservedTabs.delete(targetTabId);
-            return { accepted: false, error: String((err && err.message) || err) };
-          }
         }
       } else if (requestedTabId > 0) {
         const hit = tabs.find((t) => t.tab_id === requestedTabId);
@@ -2388,13 +2431,16 @@
         if (hit.breaker_tripped) {
           return { accepted: false, error: `指定的标签页 tab#${requestedTabId} 已触发安全熔断` };
         }
+        if (reservedTabs.has(hit.tab_id) || assignedTabIds.has(hit.tab_id)) {
+          return { accepted: false, error: `指定的标签页 tab#${requestedTabId} 已分配给另一个待处理任务` };
+        }
         targetTabId = hit.tab_id;
       } else {
         if (!params.new_tab) {
           // Prefer a fresh /app landing idle tab first; when Chat/Task mode switch is requested,
           // ONLY reuse a landing tab (existing /app/<id> conversations no longer display mode pills).
           const idleTabs = tabs.filter(
-            (t) => !t.busy && !t.has_draft && !t.breaker_tripped && !reservedTabs.has(t.tab_id)
+            (t) => !t.busy && !t.has_draft && !t.breaker_tripped && !reservedTabs.has(t.tab_id) && !assignedTabIds.has(t.tab_id)
           );
           const landing = idleTabs.find((t) => t.conversation_id === 'landing');
           if (landing) {
@@ -2414,23 +2460,46 @@
           const created = await createBackgroundGeminiTab();
           targetTabId = created.id;
           createdColdTab = true;
-          reservedTabs.add(targetTabId);
-          try {
-            await waitForTabReady(targetTabId, NEW_TAB_READY_TIMEOUT_MS);
-          } catch (err) {
-            reservedTabs.delete(targetTabId);
-            return { accepted: false, error: String((err && err.message) || err) };
-          }
         }
       }
 
       reservedTabs.add(targetTabId);
       taskToTab.set(taskId, targetTabId);
-      lastDispatchAt = nowFn();
-      wakeHiddenTaskTab(targetTabId);
       startActiveTaskWatchdog();
 
+      return { taskId, targetTabId, createdColdTab, params, execSpec };
+    }
+
+    async function dispatchReservedTask(reservation) {
+      const { taskId, targetTabId, createdColdTab, params, execSpec } = reservation;
+      const releaseReservation = () => {
+        reservedTabs.delete(targetTabId);
+        taskToTab.delete(taskId);
+        cancelledPendingTasks.delete(taskId);
+        if (taskToTab.size === 0) stopActiveTaskWatchdog();
+      };
+
       try {
+        if (cancelledPendingTasks.has(taskId)) {
+          releaseReservation();
+          return { accepted: false, error: '任务在浏览器标签页分配期间已取消' };
+        }
+        if (createdColdTab) {
+          await waitForTabReady(targetTabId, NEW_TAB_READY_TIMEOUT_MS);
+        }
+        if (cancelledPendingTasks.has(taskId)) {
+          releaseReservation();
+          return { accepted: false, error: '任务在等待 Gemini 页面就绪期间已取消' };
+        }
+
+        // Stagger actual submissions while allowing each page to hydrate independently.
+        const elapsedSinceLast = nowFn() - lastDispatchAt;
+        if (lastDispatchAt > 0 && elapsedSinceLast < staggerMs) {
+          await waitMs(staggerMs - elapsedSinceLast);
+        }
+        lastDispatchAt = nowFn();
+        wakeHiddenTaskTab(targetTabId);
+
         const dispatchPayload = Object.assign({}, params, {
           mcp_app:
             typeof params.mcp_app === 'string' && params.mcp_app.trim()
@@ -2443,9 +2512,7 @@
 
         const mwOutcome = await orchestrateMainWorldDispatch(targetTabId, dispatchPayload, execSpec, createdColdTab);
         if (mwOutcome && !mwOutcome.accepted) {
-          reservedTabs.delete(targetTabId);
-          taskToTab.delete(taskId);
-          if (taskToTab.size === 0) stopActiveTaskWatchdog();
+          releaseReservation();
           return { accepted: false, error: mwOutcome.error || '页面主世界提交失败' };
         }
         if (mwOutcome && mwOutcome.handledByMainWorld) {
@@ -2462,14 +2529,19 @@
           { type: 'GMAH_OMNI_DISPATCH', params: dispatchPayload },
           15000
         );
-        reservedTabs.delete(targetTabId);
         if (!resp || !resp.accepted) {
-          taskToTab.delete(taskId);
-          if (taskToTab.size === 0) stopActiveTaskWatchdog();
+          releaseReservation();
           return {
             accepted: false,
             error: (resp && resp.error) || `向标签页 tab#${targetTabId} 投递任务超时`
           };
+        }
+        reservedTabs.delete(targetTabId);
+        if (cancelledPendingTasks.has(taskId)) {
+          await sendTabMessage(targetTabId, { type: 'GMAH_OMNI_CANCEL', task_id: taskId }, 3500);
+          taskToTab.delete(taskId);
+          cancelledPendingTasks.delete(taskId);
+          if (taskToTab.size === 0) stopActiveTaskWatchdog();
         }
         pushTabsSync();
         return {
@@ -2480,9 +2552,7 @@
           state: resp.state || 'running'
         };
       } catch (err) {
-        reservedTabs.delete(targetTabId);
-        taskToTab.delete(taskId);
-        if (taskToTab.size === 0) stopActiveTaskWatchdog();
+        releaseReservation();
         return { accepted: false, error: String((err && err.message) || err) };
       }
     }
@@ -2492,9 +2562,14 @@
       if (!taskId) return { cancelled: false, error: '缺少 task_id' };
       const tabId = taskToTab.get(taskId);
       if (typeof tabId === 'number') {
+        cancelledPendingTasks.add(taskId);
         const resp = await sendTabMessage(tabId, { type: 'GMAH_OMNI_CANCEL', task_id: taskId }, 3500);
-        taskToTab.delete(taskId);
-        if (taskToTab.size === 0) stopActiveTaskWatchdog();
+        if (resp && resp.cancelled) {
+          taskToTab.delete(taskId);
+          cancelledPendingTasks.delete(taskId);
+          reservedTabs.delete(tabId);
+          if (taskToTab.size === 0) stopActiveTaskWatchdog();
+        }
         pushTabsSync();
         return resp || { cancelled: true };
       }
@@ -2815,6 +2890,7 @@
           msg.state === 'completed' || msg.state === 'failed' || msg.state === 'cancelled';
         if (terminal) {
           taskToTab.delete(msg.task_id);
+          cancelledPendingTasks.delete(msg.task_id);
           if (taskToTab.size === 0) stopActiveTaskWatchdog();
         }
         const wireMsg = {

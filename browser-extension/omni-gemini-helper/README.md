@@ -1,4 +1,4 @@
-# Omni-MCP Gemini Parallel Helper (v2.3.7)
+# Omni-MCP Gemini Parallel Helper (v2.3.8)
 
 `omni-mcp` 官方配套 Chrome / Edge (Manifest V3) 浏览器扩展。基于 [KenEasy Gemini MCP Auto Helper v2.2](https://github.com/ngiken/KenEasy-Gemini-MCP-Auto-Helper) (MIT) 深度构建，融合 [MCP-SuperAssistant-G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G) 的富文本轮次门控与 [Web2Term](https://github.com/naledao/Web2Term) 的未发草稿保护协议。
 
@@ -23,7 +23,7 @@ Claude Code / Codex / Cursor（本地主控 Agent）
 - **Gemini 4 全套控件自动驱动**：由 MV3 Service Worker 主世界无节流直驱，支持按任务参数或扩展默认项自动切换 `Chat` / `Task` 模式、`Carbon` (`Pro`) / `Neon` (`Thinking`) / `Hydrogen` (`Fast`) / `Auto` 模型，以及高阶推理模型下的 `Thinking level`（`Low` / `Medium` / `High`）。
 - **后台免聚焦提交与收尾**：采用 Quill 兼容 `ClipboardEvent('paste')` 与 `Enter` 双路提交、隐藏标签页 `requestAnimationFrame` 保活及回复动作栏完成判定，无需把后台标签页切到前台即可稳定跑完并回收结果。
 - **自动 `@MCP` 连接器芯片唤起**：自动在输入框开头输入 `@omni-mcp`（或自定义连接器名）并点选 Connected App 芯片，确保网页版 Gemini Worker 直接回调同一套本地工作区工具。
-- **草稿保护与 6 层防烧额熔断**：自动跳过任何含未发送文字或附件草稿的标签页，空闲页不足时以 `active: false` 在后台静默新建 `/app` 标签页；内置单任务上限、每日上限、停滞自动续接与独立会话急停熔断。
+- **草稿保护与 6 层防烧额熔断**：自动跳过任何含未发送文字或附件草稿的标签页，空闲页不足时以 `active: false` 在后台静默新建 `/app` 标签页；内置单任务上限、每日上限与独立会话急停熔断。Omni 托管任务由主控 Agent 管理超时与续接，不会被通用停滞恢复计时器自动停止或重发。
 - **零 Nginx 改动一键配对**：复用 `omni-mcp` 现有的 `/agent/ws?role=browser` 升级通道与 `/agents` 设备审批页，每台电脑首次安装自动生成唯一浏览器实例名（如 `chrome-win-a1b2`），多机同时在线互不顶号。
 
 ## 三步配置流程

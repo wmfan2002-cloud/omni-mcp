@@ -947,6 +947,7 @@
       const contDelta = Math.max(0, getContinueCount() - task.baseCont);
       const liveMode = findComposerModeControls(doc, win).activeMode;
       activeTask = null;
+      if (eng) eng.omniManagedTaskActive = false;
       sendBg(
         Object.assign(
           {
@@ -963,6 +964,16 @@
           fields || {}
         )
       );
+      sendBg({ type: 'GMAH_OMNI_TAB_STATUS', status: getTabStatus() });
+    }
+
+    function abandonActiveTask() {
+      if (activeTask && activeTask.timerId) {
+        timers.clearInterval(activeTask.timerId);
+      }
+      activeTask = null;
+      const eng = getEngine();
+      if (eng) eng.omniManagedTaskActive = false;
       sendBg({ type: 'GMAH_OMNI_TAB_STATUS', status: getTabStatus() });
     }
 
@@ -1175,7 +1186,11 @@
     async function switchComposerMode(targetMode) {
       const wanted = D && D.sanitizeComposerMode ? D.sanitizeComposerMode(targetMode, '') : '';
       if (!wanted) return { ok: true, skipped: true };
-      const controls = findComposerModeControls(doc, win);
+      let controls = findComposerModeControls(doc, win);
+      for (let i = 0; i < 30 && !(controls.chatEl && controls.taskEl); i++) {
+        await waitMs(180);
+        controls = findComposerModeControls(doc, win);
+      }
       const targetEl = wanted === 'task' ? controls.taskEl : controls.chatEl;
       if (!targetEl) {
         return { ok: false, reason: 'mode_controls_not_found' };
@@ -1184,8 +1199,14 @@
         return { ok: true, mode: wanted, alreadySelected: true };
       }
       await clickControlAsync(targetEl, 'mode_switch', 2);
-      await waitMs(240);
-      return { ok: true, mode: wanted };
+      for (let i = 0; i < 16; i++) {
+        await waitMs(140);
+        controls = findComposerModeControls(doc, win);
+        if (controls.activeMode === wanted) {
+          return { ok: true, mode: wanted };
+        }
+      }
+      return { ok: false, reason: 'mode_selection_unverified', activeMode: controls.activeMode || '' };
     }
 
     async function openModelDropdownAndCollect(preferredModel) {
@@ -1322,6 +1343,7 @@
       if (params && params.already_submitted_in_main_world) {
         const engFast = getEngine();
         if (engFast) {
+          engFast.omniManagedTaskActive = true;
           engFast.taskContinueCount = 0;
           engFast.stallRecoveryCount = 0;
           if (typeof engFast.addLog === 'function') {
@@ -1401,6 +1423,7 @@
       }
 
       const eng = getEngine();
+      const taskIsActive = () => Boolean(activeTask && activeTask.taskId === taskId);
       // Reset task continue counter & clear soft breaker if any before starting fresh Agent task
       if (eng) {
         eng.taskContinueCount = 0;
@@ -1436,6 +1459,7 @@
         mentionChipSelected: false,
         timerId: null
       };
+      if (eng) eng.omniManagedTaskActive = true;
 
       try {
         // Ensure no lingering dropdown backdrop blocks the composer
@@ -1459,13 +1483,19 @@
 
         // 1. Optional autonomous Chat / Task mode switch
         if (execSpec.mode) {
-          try {
-            const modeRes = await switchComposerMode(execSpec.mode);
-            if (eng && typeof eng.addLog === 'function' && modeRes && modeRes.ok && !modeRes.skipped) {
-              eng.addLog(`[Omni] 切换模式 -> ${execSpec.mode.toUpperCase()}`);
-            }
-          } catch (_) {}
+          const modeRes = await switchComposerMode(execSpec.mode);
+          if (!modeRes || !modeRes.ok) {
+            abandonActiveTask();
+            return {
+              accepted: false,
+              error: `未能确认 Gemini 已切换到 ${execSpec.mode.toUpperCase()} 模式${modeRes && modeRes.reason ? `（${modeRes.reason}）` : ''}`
+            };
+          }
+          if (eng && typeof eng.addLog === 'function' && !modeRes.skipped && !modeRes.alreadySelected) {
+            eng.addLog(`[Omni] 切换模式 -> ${execSpec.mode.toUpperCase()}`);
+          }
         }
+        if (!taskIsActive()) return { accepted: false, error: '任务在模式切换期间已取消' };
 
         // 2. Optional autonomous Model (Carbon / Neon / Hydrogen / Auto / Pro / Thinking / Fast) & Thinking level (Low / Medium / High)
         if (execSpec.model || execSpec.thinkingLevel) {
@@ -1473,6 +1503,7 @@
             await switchModelAndThinkingLevel(execSpec.model, execSpec.thinkingLevel);
           } catch (_) {}
         }
+        if (!taskIsActive()) return { accepted: false, error: '任务在模型切换期间已取消' };
 
         const mcpApp = activeTask.mcpApp;
         const useMention = params.use_mention !== false && Boolean(mcpApp);
@@ -1499,6 +1530,7 @@
         } else {
           await fillEditorAsync(curInput, promptText, 'replace');
         }
+        if (!taskIsActive()) return { accepted: false, error: '任务在填写提示词期间已取消' };
 
         // Allow Angular/Quill microtask to update form validity & enable the blue ↑ submit button
         await waitMs(90);
@@ -1578,8 +1610,7 @@
           if (stuckText.length > 0) {
             const diag = summarizeComposerButtons();
             await fillEditorAsync(liveInput, '', 'clear');
-            activeTask = null;
-            sendBg({ type: 'GMAH_OMNI_TAB_STATUS', status: getTabStatus() });
+            abandonActiveTask();
             return {
               accepted: false,
               error: `文本已填入输入框但未能触发发送（可见按钮: ${diag}）`
@@ -1607,9 +1638,7 @@
           mention_chip_selected: activeTask.mentionChipSelected
         };
       } catch (err) {
-        if (activeTask && activeTask.timerId) timers.clearInterval(activeTask.timerId);
-        activeTask = null;
-        sendBg({ type: 'GMAH_OMNI_TAB_STATUS', status: getTabStatus() });
+        abandonActiveTask();
         return {
           accepted: false,
           error: `提交任务异常: ${String((err && err.message) || err)}`
@@ -1676,6 +1705,8 @@
         timers.clearInterval(activeTask.timerId);
       }
       activeTask = null;
+      const eng = getEngine();
+      if (eng) eng.omniManagedTaskActive = false;
     }
 
     return {
