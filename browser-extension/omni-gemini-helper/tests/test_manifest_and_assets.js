@@ -21,7 +21,7 @@ function runTests(test) {
     const manifestPath = path.join(ROOT, 'manifest.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     assert.strictEqual(manifest.manifest_version, 3);
-    assert.strictEqual(manifest.version, '2.3.8', "manifest.json version must be '2.3.8'");
+    assert.strictEqual(manifest.version, '2.3.9', "manifest.json version must be '2.3.9'");
     assert.ok(manifest.permissions.includes('storage'));
     assert.ok(manifest.permissions.includes('tabs'));
     assert.ok(manifest.permissions.includes('alarms'));
@@ -151,13 +151,13 @@ function runTests(test) {
     }
   });
 
-  test('version is 2.3.8 Omni-MCP bridge release in manifest and popup with README guide', () => {
+  test('version is 2.3.9 Omni-MCP bridge release in manifest and popup with README guide', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'manifest.json'), 'utf8'));
-    assert.strictEqual(manifest.version, '2.3.8', "manifest.json must have version '2.3.8'");
+    assert.strictEqual(manifest.version, '2.3.9', "manifest.json must have version '2.3.9'");
 
     const popupHtml = fs.readFileSync(path.join(ROOT, 'popup.html'), 'utf8');
-    assert.ok(popupHtml.includes('v2.3.8'), 'popup.html must clearly display v2.3.8 badge');
-    assert.ok(/正式发布版|Omni-MCP/i.test(popupHtml), 'popup.html must indicate Omni-MCP v2.3.8 release');
+    assert.ok(popupHtml.includes('v2.3.9'), 'popup.html must clearly display v2.3.9 badge');
+    assert.ok(/正式发布版|Omni-MCP/i.test(popupHtml), 'popup.html must indicate Omni-MCP v2.3.9 release');
 
     const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
     assert.ok(readme.includes('gemini_web') && readme.includes('omni-mcp'), 'README.md must document gemini_web integration');

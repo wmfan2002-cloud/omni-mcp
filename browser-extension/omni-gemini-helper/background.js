@@ -278,6 +278,33 @@
       const tag = (el.tagName || '').toUpperCase();
       const val = typeof text === 'string' ? text : '';
 
+      const isQuillLike = (obj) =>
+        Boolean(
+          obj &&
+            typeof obj === 'object' &&
+            typeof obj.insertText === 'function' &&
+            typeof obj.deleteText === 'function' &&
+            typeof obj.getLength === 'function' &&
+            typeof obj.getText === 'function'
+        );
+      const findQuill = (node) => {
+        let cur = node;
+        for (let depth = 0; cur && depth < 7; depth++) {
+          try {
+            if (isQuillLike(cur.__quill)) return cur.__quill;
+            if (window.Quill && typeof window.Quill.find === 'function') {
+              const qf = window.Quill.find(cur);
+              if (isQuillLike(qf)) return qf;
+            }
+            for (const key of ['quill', '_quill', 'editor', 'quillEditor']) {
+              if (isQuillLike(cur[key])) return cur[key];
+            }
+          } catch (_) {}
+          cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+        }
+        return null;
+      };
+
       if (tag === 'TEXTAREA' || tag === 'INPUT') {
         const nextVal =
           mode === 'clear'
@@ -300,7 +327,17 @@
         return { ok: true, length: readText(el).length };
       }
 
+      const quill = findQuill(el);
+
       if (mode === 'clear') {
+        if (quill) {
+          try {
+            if (typeof quill.setText === 'function') quill.setText('', 'user');
+            else quill.deleteText(0, quill.getLength(), 'user');
+            if (typeof quill.update === 'function') quill.update('user');
+          } catch (_) {}
+          if (readText(el).length === 0) return { ok: true, length: 0 };
+        }
         try {
           el.textContent = '';
           if (el.classList && el.classList.contains('ql-editor')) {
@@ -322,18 +359,30 @@
       if (mode === 'append') {
         const beforeLen = readText(el).length;
         let ok = false;
-        try {
-          const range = document.createRange();
-          range.selectNodeContents(el);
-          range.collapse(false);
-          const sel = window.getSelection();
-          if (sel) {
-            sel.removeAllRanges();
-            sel.addRange(range);
+        if (quill) {
+          try {
+            const insertAt = Math.max(0, Number(quill.getLength()) - 1);
+            quill.insertText(insertAt, val, 'user');
+            if (typeof quill.update === 'function') quill.update('user');
+            ok = readText(el).length > beforeLen;
+          } catch (_) {
+            ok = false;
           }
-          ok = Boolean(document.execCommand('insertText', false, val));
-        } catch (_) {
-          ok = false;
+        }
+        if (!ok) {
+          try {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            range.collapse(false);
+            const sel = window.getSelection();
+            if (sel) {
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }
+            ok = Boolean(document.execCommand('insertText', false, val)) && readText(el).length > beforeLen;
+          } catch (_) {
+            ok = false;
+          }
         }
         if (!ok || readText(el).length <= beforeLen) {
           const container = el.lastElementChild && el.lastElementChild.tagName === 'P' ? el.lastElementChild : el;
@@ -349,17 +398,32 @@
 
       // mode === 'replace'
       let inserted = false;
-      try {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        const sel = window.getSelection();
-        if (sel) {
-          sel.removeAllRanges();
-          sel.addRange(range);
+      if (quill) {
+        try {
+          if (typeof quill.setText === 'function') quill.setText(val, 'user');
+          else {
+            quill.deleteText(0, quill.getLength(), 'user');
+            quill.insertText(0, val, 'user');
+          }
+          if (typeof quill.update === 'function') quill.update('user');
+          inserted = readText(el) === val.trim();
+        } catch (_) {
+          inserted = false;
         }
-        inserted = Boolean(document.execCommand('insertText', false, val));
-      } catch (_) {
-        inserted = false;
+      }
+      if (!inserted) {
+        try {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          const sel = window.getSelection();
+          if (sel) {
+            sel.removeAllRanges();
+            sel.addRange(range);
+          }
+          inserted = Boolean(document.execCommand('insertText', false, val)) && readText(el) === val.trim();
+        } catch (_) {
+          inserted = false;
+        }
       }
 
       if (!inserted || readText(el) !== val.trim()) {

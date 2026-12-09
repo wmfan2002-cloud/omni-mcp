@@ -7,7 +7,7 @@
 
   const STORAGE_KEY = (D && D.STORAGE_KEY) || 'gmah_settings_v1';
   const PAIRING_STORAGE_KEY = 'gmah_omni_pairing_v1';
-  const EXTENSION_VERSION = '2.3.8';
+  const EXTENSION_VERSION = '2.3.9';
   const WS_HEARTBEAT_MS = 18000;
   const ACTIVE_TASK_WATCHDOG_MS = 1400;
   const DISPATCH_STAGGER_MS = 650;
@@ -871,11 +871,54 @@
       return null;
     }
 
-    function findSend(editorEl) {
+    function hasSendWrapperAncestor(el) {
+      let cur = el;
+      let depth = 0;
+      while (cur && cur.nodeType === 1 && depth++ < 6) {
+        const tg = (cur.tagName || '').toUpperCase();
+        const cls = getCls(cur);
+        if (
+          tg === 'SEND-BUTTON' ||
+          /\b(?:send-button-container|submit-button-container|composer-send-button)\b/i.test(cls)
+        ) {
+          return true;
+        }
+        cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+      }
+      return false;
+    }
+
+    function hasBlockedComposerIcon(btn) {
+      if (!btn || typeof btn.querySelectorAll !== 'function') return false;
+      try {
+        const ic = btn.querySelectorAll(
+          'mat-icon, .google-symbols, .material-symbols-outlined, .material-symbols-rounded, [fonticon], [data-mat-icon-name]'
+        );
+        for (let k = 0; k < ic.length; k++) {
+          const lt = String(
+            (ic[k].getAttribute && (ic[k].getAttribute('fonticon') || ic[k].getAttribute('data-mat-icon-name'))) ||
+              ic[k].textContent ||
+              ''
+          )
+            .trim()
+            .toLowerCase();
+          if (BLOCKED_COMPOSER_LIGATURES.has(lt)) return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    function findSend(editorEl, sendOpts) {
+      const allowDisabled = Boolean(sendOpts && sendOpts.allowDisabled);
+      // In hidden or unfocused background tabs, Chromium pauses CSS fade-in transitions at frame 0,
+      // leaving newly mounted .send-button-container / button.send-button at computed opacity "0".
+      const relaxOpacity = Boolean(d.hidden || (typeof d.hasFocus === 'function' && !d.hasFocus()));
+      const strictVis = !relaxOpacity;
       const all = walkDeep(d.body || d);
       const isGoodBtn = (b) => {
         if (!b || b.nodeType !== 1) return false;
-        if (!isVis(b, true) || isDisabled(b)) return false;
+        if (!isVis(b, strictVis)) return false;
+        if (!allowDisabled && isDisabled(b)) return false;
         if (hasDisallowedAncestor(b, /^(?:NAV|ASIDE|HEADER|USER-QUERY|MODEL-RESPONSE)$/)) return false;
         if (isInsideOverlayMenu(b)) return false;
         if (b.getAttribute && ['menu', 'listbox'].indexOf(b.getAttribute('aria-haspopup') || '') >= 0) return false;
@@ -887,6 +930,7 @@
           getCls(b)
         ].join(' ');
         if (NON_SEND_VOCAB_RE.test(vocab)) return false;
+        if (hasBlockedComposerIcon(b)) return false;
         return true;
       };
 
@@ -904,7 +948,10 @@
           (n.getAttribute && (n.getAttribute('data-test-id') || n.getAttribute('data-testid'))) || '',
           getCls(n)
         ].join(' ');
-        if (/\b(?:send|submit)(?:-button|_button|\b)|发送|傳送|送信|提交|向\s*Gemini\s*提问/i.test(vocab)) {
+        if (
+          hasSendWrapperAncestor(n) ||
+          /\b(?:send|submit)(?:-button|_button|\b)|ask\s+gemini|start\s+task|run\s+prompt|发送|傳送|送信|提交|开始任务|開始任務|向\s*Gemini\s*提问/i.test(vocab)
+        ) {
           return n;
         }
         if (typeof n.querySelectorAll === 'function') {
@@ -952,17 +999,6 @@
             const lines = extractCleanLines(b);
             const lbl = lines.join(' ').replace(/[↑➤→⬆]/g, '').trim().toLowerCase();
             if (lbl === '+' || CHAT_WORDS.has(lbl) || TASK_WORDS.has(lbl) || lbl.length > 6) continue;
-            let badLig = false;
-            if (typeof b.querySelectorAll === 'function') {
-              try {
-                const ic = b.querySelectorAll('mat-icon, .google-symbols, .material-symbols-outlined, .material-symbols-rounded');
-                for (let k = 0; k < ic.length; k++) {
-                  const lt = String(ic[k].textContent || '').trim().toLowerCase();
-                  if (BLOCKED_COMPOSER_LIGATURES.has(lt)) { badLig = true; break; }
-                }
-              } catch (_) {}
-            }
-            if (badLig) continue;
             if (typeof ed.compareDocumentPosition === 'function') {
               try {
                 if (ed.compareDocumentPosition(b) & 2) continue;
@@ -1149,6 +1185,70 @@
       return { handled: true, ok: true, toggled, currentModel: (sw && sw.label) || '' };
     }
 
+    function isQuillLike(obj) {
+      return Boolean(
+        obj &&
+          typeof obj === 'object' &&
+          typeof obj.insertText === 'function' &&
+          typeof obj.deleteText === 'function' &&
+          typeof obj.getLength === 'function' &&
+          typeof obj.getText === 'function'
+      );
+    }
+
+    function findQuillInstance(ed) {
+      if (!ed) return null;
+      let cur = ed;
+      for (let depth = 0; cur && depth < 7; depth++) {
+        try {
+          if (isQuillLike(cur.__quill)) return cur.__quill;
+          if (w.Quill && typeof w.Quill.find === 'function') {
+            const qf = w.Quill.find(cur);
+            if (isQuillLike(qf)) return qf;
+          }
+          for (const key of ['quill', '_quill', 'editor', 'quillEditor']) {
+            if (isQuillLike(cur[key])) return cur[key];
+          }
+          if (Array.isArray(cur.__ngContext__)) {
+            for (let k = 0; k < cur.__ngContext__.length && k < 64; k++) {
+              const slot = cur.__ngContext__[k];
+              if (isQuillLike(slot)) return slot;
+              if (slot && typeof slot === 'object') {
+                for (const subKey of ['quill', '_quill', 'editor', 'quillEditor']) {
+                  if (isQuillLike(slot[subKey])) return slot[subKey];
+                }
+              }
+            }
+          }
+        } catch (_) {}
+        cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+      }
+      return null;
+    }
+
+    function flushEditorState(ed) {
+      if (!ed) return;
+      try {
+        const q = findQuillInstance(ed);
+        if (q && typeof q.update === 'function') q.update('user');
+      } catch (_) {}
+      try {
+        if (ed.__blot && ed.__blot.blot && typeof ed.__blot.blot.update === 'function') {
+          ed.__blot.blot.update();
+        } else if (ed.parentElement && ed.parentElement.__blot && typeof ed.parentElement.__blot.update === 'function') {
+          ed.parentElement.__blot.update();
+        }
+      } catch (_) {}
+      try {
+        if (typeof w.InputEvent === 'function') {
+          ed.dispatchEvent(new w.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText' }));
+        }
+        if (typeof w.Event === 'function') {
+          ed.dispatchEvent(new w.Event('change', { bubbles: true }));
+        }
+      } catch (_) {}
+    }
+
     function tryPasteTextIntoEditor(ed, val) {
       if (!ed || typeof w.ClipboardEvent !== 'function' || typeof w.DataTransfer !== 'function') return false;
       try {
@@ -1213,7 +1313,19 @@
         return { handled: true, ok: true, length: readEditor(ed).length };
       }
 
+      const quill = findQuillInstance(ed);
+
       if (mode === 'clear') {
+        if (quill) {
+          try {
+            if (typeof quill.setText === 'function') quill.setText('', 'user');
+            else quill.deleteText(0, quill.getLength(), 'user');
+            if (typeof quill.update === 'function') quill.update('user');
+          } catch (_) {}
+        }
+        if (quill && readEditor(ed).length === 0) {
+          return { handled: true, ok: true, length: 0 };
+        }
         ed.textContent = '';
         if (ed.classList && ed.classList.contains('ql-editor')) {
           const p = d.createElement('p');
@@ -1234,16 +1346,32 @@
       if (mode === 'append') {
         const beforeLen = readEditor(ed).length;
         let ok = false;
-        try {
-          const range = d.createRange();
-          range.selectNodeContents(ed);
-          range.collapse(false);
-          const sel = w.getSelection();
-          if (sel) { sel.removeAllRanges(); sel.addRange(range); }
-          ok = Boolean(d.execCommand('insertText', false, val));
-        } catch (_) { ok = false; }
+        if (quill) {
+          try {
+            const insertAt = Math.max(0, Number(quill.getLength()) - 1);
+            quill.insertText(insertAt, val, 'user');
+            if (typeof quill.setSelection === 'function') {
+              try { quill.setSelection(Math.max(0, Number(quill.getLength()) - 1), 0, 'silent'); } catch (_) {}
+            }
+            if (typeof quill.update === 'function') quill.update('user');
+            ok = readEditor(ed).length > beforeLen;
+          } catch (_) {
+            ok = false;
+          }
+        }
+        if (!ok) {
+          try {
+            const range = d.createRange();
+            range.selectNodeContents(ed);
+            range.collapse(false);
+            const sel = w.getSelection();
+            if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+            ok = Boolean(d.execCommand('insertText', false, val)) && readEditor(ed).length > beforeLen;
+          } catch (_) { ok = false; }
+        }
         if (!ok || readEditor(ed).length <= beforeLen) {
           tryPasteTextIntoEditor(ed, val);
+          ok = readEditor(ed).length > beforeLen;
         }
         if (!ok || readEditor(ed).length <= beforeLen) {
           const container = ed.lastElementChild && ed.lastElementChild.tagName === 'P' ? ed.lastElementChild : ed;
@@ -1251,9 +1379,9 @@
           try {
             if (typeof w.InputEvent === 'function') {
               ed.dispatchEvent(new w.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
-              ed.dispatchEvent(new w.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
             }
           } catch (_) {}
+          flushEditorState(ed);
         }
         return { handled: true, ok: true, length: readEditor(ed).length };
       }
@@ -1261,13 +1389,32 @@
       // mode === 'replace'
       w.__gmahPreMentionEls = new WeakSet(walkDeep(d.body || d).filter((n) => isVis(n, true)));
       let inserted = false;
-      try {
-        const range = d.createRange();
-        range.selectNodeContents(ed);
-        const sel = w.getSelection();
-        if (sel) { sel.removeAllRanges(); sel.addRange(range); }
-        inserted = Boolean(d.execCommand('insertText', false, val));
-      } catch (_) { inserted = false; }
+      if (quill) {
+        try {
+          if (typeof quill.setText === 'function') {
+            quill.setText(val, 'user');
+          } else {
+            quill.deleteText(0, quill.getLength(), 'user');
+            quill.insertText(0, val, 'user');
+          }
+          if (typeof quill.setSelection === 'function') {
+            try { quill.setSelection(Math.max(0, Number(quill.getLength()) - 1), 0, 'silent'); } catch (_) {}
+          }
+          if (typeof quill.update === 'function') quill.update('user');
+          inserted = readEditor(ed) === val.trim();
+        } catch (_) {
+          inserted = false;
+        }
+      }
+      if (!inserted) {
+        try {
+          const range = d.createRange();
+          range.selectNodeContents(ed);
+          const sel = w.getSelection();
+          if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+          inserted = Boolean(d.execCommand('insertText', false, val)) && readEditor(ed) === val.trim();
+        } catch (_) { inserted = false; }
+      }
       if (!inserted || readEditor(ed) !== val.trim()) {
         // Unfocused background tab: clear existing DOM first, set selection inside <p>, and fire genuine
         // ClipboardEvent('paste') so Quill's Clipboard module updates Delta & enables Angular's Send button!
@@ -1285,6 +1432,7 @@
           } catch (_) {}
         }
         tryPasteTextIntoEditor(ed, val);
+        inserted = readEditor(ed) === val.trim();
       }
       if (!inserted || readEditor(ed) !== val.trim()) {
         ed.textContent = '';
@@ -1298,10 +1446,9 @@
         try {
           if (typeof w.InputEvent === 'function') {
             ed.dispatchEvent(new w.InputEvent('beforeinput', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
-            ed.dispatchEvent(new w.InputEvent('input', { bubbles: true, cancelable: true, composed: true, inputType: 'insertText', data: val }));
           }
-          if (typeof w.Event === 'function') ed.dispatchEvent(new w.Event('change', { bubbles: true }));
         } catch (_) {}
+        flushEditorState(ed);
       }
       try {
         const lastCh = val.slice(-1) || '@';
@@ -1337,21 +1484,47 @@
     if (step === 'click_send') {
       const ed = findEditor();
       const curLen = readEditor(ed).length;
-      const btn = findSend(ed);
+      const btn = findSend(ed, { allowDisabled: false });
       if (!btn) {
+        const disabledBtn = curLen > 0 ? findSend(ed, { allowDisabled: true }) : null;
+        if (disabledBtn && ed) {
+          flushEditorState(ed);
+        }
         if (args.allowEnterFallback && ed) {
           pressEnterOnEditor(ed);
-          return { handled: true, ok: true, method: 'enter_key', editorLen: curLen };
+          return {
+            handled: true,
+            ok: true,
+            method: 'enter_key',
+            clickedButton: false,
+            hadDisabledSendBtn: Boolean(disabledBtn),
+            editorLen: curLen
+          };
         }
-        return { handled: true, ok: false, pending: true, editorLen: curLen };
+        return {
+          handled: true,
+          ok: false,
+          pending: true,
+          clickedButton: false,
+          hadDisabledSendBtn: Boolean(disabledBtn),
+          editorLen: curLen
+        };
       }
-      const aria = (btn.getAttribute && (btn.getAttribute('aria-label') || btn.getAttribute('data-test-id'))) || getCls(btn).slice(0, 24) || 'send-btn';
-      fireSingleClick(btn);
+      const clickBtn = unwrapClickable(btn) || btn;
+      const aria =
+        (clickBtn.getAttribute && (clickBtn.getAttribute('aria-label') || clickBtn.getAttribute('data-test-id'))) ||
+        (btn.getAttribute && (btn.getAttribute('aria-label') || btn.getAttribute('data-test-id'))) ||
+        getCls(clickBtn).slice(0, 24) ||
+        'send-btn';
+      fireSingleClick(clickBtn);
+      if (btn !== clickBtn && typeof btn.click === 'function') {
+        try { btn.click(); } catch (_) {}
+      }
       if (args.alsoPressEnter && ed) {
         pressEnterOnEditor(ed);
-        return { handled: true, ok: true, method: `click:${aria}+enter`, editorLen: curLen };
+        return { handled: true, ok: true, method: `click:${aria}+enter`, clickedButton: true, editorLen: curLen };
       }
-      return { handled: true, ok: true, method: `click:${aria}`, editorLen: curLen };
+      return { handled: true, ok: true, method: `click:${aria}`, clickedButton: true, editorLen: curLen };
     }
 
     if (step === 'check_submitted') {
@@ -1468,6 +1641,7 @@
     let heartbeatTimer = null;
     let lastDispatchAt = 0;
     let allocLock = Promise.resolve();
+    let transientFocusLock = Promise.resolve();
 
     // Pairing state
     let pairingSession = null; // { code, pollToken, approveUrl, hubUrl, browserName, expiresAt, timerId }
@@ -1764,6 +1938,171 @@
       });
     }
 
+    function getTabInfoSafe(tabId) {
+      return new Promise((resolve) => {
+        if (!api || !api.tabs || typeof api.tabs.get !== 'function' || typeof tabId !== 'number') {
+          resolve(null);
+          return;
+        }
+        try {
+          api.tabs.get(tabId, (tab) => {
+            void (api.runtime && api.runtime.lastError);
+            resolve(tab || null);
+          });
+        } catch (_) {
+          resolve(null);
+        }
+      });
+    }
+
+    function queryActiveTabInWindow(windowId) {
+      return new Promise((resolve) => {
+        if (!api || !api.tabs || typeof api.tabs.query !== 'function') {
+          resolve(null);
+          return;
+        }
+        const q = typeof windowId === 'number' && windowId > 0 ? { windowId, active: true } : { active: true, currentWindow: true };
+        try {
+          api.tabs.query(q, (tabs) => {
+            void (api.runtime && api.runtime.lastError);
+            resolve(Array.isArray(tabs) && tabs[0] ? tabs[0] : null);
+          });
+        } catch (_) {
+          resolve(null);
+        }
+      });
+    }
+
+    function setTabActiveSafe(tabId) {
+      return new Promise((resolve) => {
+        if (!api || !api.tabs || typeof api.tabs.update !== 'function' || typeof tabId !== 'number') {
+          resolve(false);
+          return;
+        }
+        try {
+          api.tabs.update(tabId, { active: true }, (tab) => {
+            const hadErr = Boolean(api.runtime && api.runtime.lastError);
+            resolve(!hadErr && Boolean(tab || true));
+          });
+        } catch (_) {
+          resolve(false);
+        }
+      });
+    }
+
+    /**
+     * Serialized fallback when an unfocused background tab still did not submit after MAIN-world
+     * background click attempts: briefly activates the worker tab so Blink/Quill/Angular flush
+     * focus & enable the Send button DOM, clicks the Send button directly, verifies submission,
+     * and immediately restores the user's previous active tab.
+     */
+    function tryTransientFocusSendFallback(tabId, ctx) {
+      const run = transientFocusLock.then(() => doTransientFocusSend(tabId, ctx));
+      transientFocusLock = run.then(() => undefined, () => undefined);
+      return run;
+    }
+
+    async function doTransientFocusSend(tabId, ctx) {
+      const { isCancelled, preSendSnap, useMention, mcpApp, promptText } = ctx;
+      let mentionSelected = Boolean(ctx.mentionSelected);
+      if (isCancelled()) return { confirmed: false, cancelled: true, mentionSelected };
+      if (!api || !api.tabs || typeof api.tabs.update !== 'function') {
+        return { confirmed: false, mentionSelected };
+      }
+      const targetTab = await getTabInfoSafe(tabId);
+      if (!targetTab || targetTab.active === true) {
+        return { confirmed: false, mentionSelected };
+      }
+      const prevActive = await queryActiveTabInWindow(targetTab.windowId);
+      const restoreTabId =
+        prevActive && typeof prevActive.id === 'number' && prevActive.id !== tabId ? prevActive.id : null;
+
+      let confirmed = false;
+      let finalUrl = (preSendSnap && preSendSnap.url) || '';
+      let method = '';
+      try {
+        const activated = await setTabActiveSafe(tabId);
+        if (!activated) return { confirmed: false, mentionSelected };
+        await waitMs(130);
+        if (isCancelled()) return { confirmed: false, cancelled: true, mentionSelected };
+
+        const checkArgs = {
+          preUrl: (preSendSnap && preSendSnap.url) || '',
+          userTurnsBefore: (preSendSnap && preSendSnap.userTurns) || 0,
+          asstTurnsBefore: (preSendSnap && preSendSnap.asstTurns) || 0,
+          wroteNonEmpty: true
+        };
+        const chkInitial = await execMainWorldStep(tabId, 'check_submitted', checkArgs);
+        if (chkInitial) finalUrl = chkInitial.url || finalUrl;
+        if (chkInitial && chkInitial.submitted) {
+          return { confirmed: true, finalUrl, method: 'focus_flush', mentionSelected };
+        }
+
+        // Attempt 1 while focused: directly click the Send button DOM
+        let sendAttempt = await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: false });
+
+        // If Send button was still unmounted/disabled because Quill ignored the unfocused background write,
+        // re-write the prompt now that the tab has active focus (so execCommand('insertText') runs natively).
+        if (!sendAttempt || !sendAttempt.clickedButton) {
+          if (useMention) {
+            await execMainWorldStep(tabId, 'write_editor', { text: `@${mcpApp}`, mode: 'replace' });
+            let mPick = null;
+            for (let i = 0; i < 6; i++) {
+              await waitMs(95);
+              mPick = await execMainWorldStep(tabId, 'pick_mention', { mcpApp });
+              if (mPick && mPick.ok) break;
+            }
+            if (mPick && mPick.ok) {
+              mentionSelected = true;
+              await waitMs(120);
+              await execMainWorldStep(tabId, 'write_editor', { text: ` ${promptText}`, mode: 'append' });
+            } else {
+              await execMainWorldStep(tabId, 'write_editor', {
+                text: `@${mcpApp} ${promptText}`,
+                mode: 'replace'
+              });
+            }
+          } else {
+            await execMainWorldStep(tabId, 'write_editor', { text: promptText, mode: 'replace' });
+          }
+          await waitMs(110);
+          for (let i = 0; i < 8; i++) {
+            if (isCancelled()) return { confirmed: false, cancelled: true, mentionSelected };
+            sendAttempt = await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: i === 7 });
+            if (sendAttempt && sendAttempt.clickedButton) break;
+            if (sendAttempt && sendAttempt.ok && i === 7) break;
+            await waitMs(95);
+          }
+        }
+
+        if (sendAttempt && sendAttempt.method) {
+          method = `focus+${sendAttempt.method}`;
+        }
+
+        for (let step = 0; step < 12; step++) {
+          await waitMs(120);
+          const chk = await execMainWorldStep(tabId, 'check_submitted', checkArgs);
+          if (chk) finalUrl = chk.url || finalUrl;
+          if (chk && chk.submitted) {
+            confirmed = true;
+            break;
+          }
+          if (step === 4) {
+            if (isCancelled()) return { confirmed: false, cancelled: true, mentionSelected };
+            const retryBtn = await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: false });
+            if (retryBtn && retryBtn.clickedButton) {
+              method = `focus+${retryBtn.method}`;
+            }
+          }
+        }
+        return { confirmed, finalUrl, method, mentionSelected };
+      } finally {
+        if (restoreTabId !== null) {
+          await setTabActiveSafe(restoreTabId);
+        }
+      }
+    }
+
     /**
      * Drives full Mode (Chat/Task) -> Model (Carbon/Neon/Hydrogen/Auto) -> Thinking Level (Low/Medium/High)
      * -> @MCP Mention -> Prompt Fill -> ↑ Send directly from Service Worker unthrottled timers + single-shot MAIN world.
@@ -2004,7 +2343,8 @@
       for (let i = 0; i < 12; i++) {
         if (isCancelled()) return cancelledResult();
         sendRes = await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: i === 11 });
-        if (sendRes && sendRes.ok) break;
+        if (sendRes && sendRes.clickedButton) break;
+        if (sendRes && sendRes.ok && i === 11) break;
         await waitMs(110);
       }
 
@@ -2026,10 +2366,35 @@
         if (step === 2 || step === 7 || step === 12) {
           if (isCancelled()) return cancelledResult();
           const retrySend = await execMainWorldStep(tabId, 'click_send', {
-            allowEnterFallback: true,
-            alsoPressEnter: true
+            allowEnterFallback: step === 12,
+            alsoPressEnter: step === 12
           });
-          if (retrySend && retrySend.ok) sendRes = retrySend;
+          if (retrySend && (retrySend.clickedButton || (retrySend.ok && (!sendRes || !sendRes.clickedButton)))) {
+            sendRes = retrySend;
+          }
+        }
+      }
+
+      if (!confirmed && !isCancelled()) {
+        const focusFallback = await tryTransientFocusSendFallback(tabId, {
+          isCancelled,
+          preSendSnap,
+          useMention,
+          mcpApp,
+          promptText,
+          mentionSelected
+        });
+        if (focusFallback && focusFallback.cancelled) {
+          await execMainWorldStep(tabId, 'write_editor', { text: '', mode: 'clear' });
+          return cancelledResult();
+        }
+        if (focusFallback && focusFallback.confirmed) {
+          confirmed = true;
+          finalUrl = focusFallback.finalUrl || finalUrl;
+          mentionSelected = Boolean(focusFallback.mentionSelected);
+          if (focusFallback.method) {
+            sendRes = { ok: true, method: focusFallback.method, clickedButton: true };
+          }
         }
       }
 

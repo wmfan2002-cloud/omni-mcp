@@ -1923,6 +1923,236 @@ function runTests(test) {
     );
     bgCont.destroy();
   });
+
+  test('v2.3.9: unfocused hidden tab directly clicks opacity:0 Send button DOM (via Quill instance or paste without clobber) instead of enter_key', () => {
+    const rootBody = makeSimpleElement('BODY', {});
+    const qlContainer = makeSimpleElement('DIV', { className: 'ql-container' });
+    const editor = makeSimpleElement('DIV', {
+      className: 'ql-editor textarea',
+      attrs: { contenteditable: 'true', role: 'textbox' }
+    });
+    qlContainer.appendChild(editor);
+
+    let sendEnabled = false;
+    let sendClickedCount = 0;
+    let enterPressedCount = 0;
+    const sendContainer = makeSimpleElement('DIV', { className: 'send-button-container' });
+    sendContainer.__opacity = '0'; // Chromium pauses :enter CSS fade-in at opacity: 0 when hidden!
+    const sendBtn = makeSimpleElement('BUTTON', {
+      className: 'send-button submit',
+      attrs: { 'aria-label': 'Start task', 'aria-disabled': 'true' },
+      onclick() {
+        if (sendEnabled) sendClickedCount += 1;
+      }
+    });
+    sendBtn.__opacity = '0';
+    sendContainer.appendChild(sendBtn);
+    rootBody.appendChild(qlContainer);
+    rootBody.appendChild(sendContainer);
+
+    // Live Quill instance attached to .ql-container enables Send button only when updated via Quill API ('user')
+    qlContainer.__quill = {
+      _text: '\n',
+      getLength() { return this._text.length; },
+      getText() { return this._text; },
+      setText(t, source) {
+        this._text = `${t}\n`;
+        editor.textContent = t;
+        editor.innerText = t;
+        if (source === 'user' && t.trim().length > 0) {
+          sendEnabled = true;
+          sendBtn.setAttribute('aria-disabled', 'false');
+        }
+      },
+      insertText(idx, t, source) {
+        const base = this._text.slice(0, idx) + t + this._text.slice(idx);
+        this._text = base;
+        const clean = base.replace(/\n$/, '');
+        editor.textContent = clean;
+        editor.innerText = clean;
+        if (source === 'user' && clean.trim().length > 0) {
+          sendEnabled = true;
+          sendBtn.setAttribute('aria-disabled', 'false');
+        }
+      },
+      deleteText() {},
+      update() {}
+    };
+
+    const origDispatch = editor.dispatchEvent.bind(editor);
+    editor.dispatchEvent = (ev) => {
+      origDispatch(ev);
+      if (ev && ev.type === 'keydown' && ev.key === 'Enter') enterPressedCount += 1;
+      return true;
+    };
+
+    const mockHiddenDoc = {
+      hidden: true,
+      hasFocus: () => false,
+      body: rootBody,
+      activeElement: null,
+      createElement: (tg) => makeSimpleElement(tg, {}),
+      createTextNode: (t) => ({ nodeType: 3, nodeValue: t, textContent: t }),
+      createRange: () => ({ selectNodeContents() {}, collapse() {}, setStart() {} }),
+      execCommand: () => false // Unfocused background tab always returns false for execCommand!
+    };
+    const mockWin = {
+      location: { href: 'https://gemini.google.com/app' },
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+      getComputedStyle: (node) => ({
+        display: 'block',
+        visibility: 'visible',
+        opacity: node && node.__opacity !== undefined ? node.__opacity : '1',
+        backgroundColor: 'transparent'
+      })
+    };
+
+    const wRes = mainWorldDispatchStep('write_editor', { text: '后台直点发送测试', mode: 'replace' }, mockHiddenDoc, mockWin);
+    assert.strictEqual(wRes.ok, true);
+    assert.strictEqual(sendEnabled, true, 'Quill user-source sync must immediately enable Send button even when unfocused');
+
+    const cRes = mainWorldDispatchStep('click_send', { allowEnterFallback: false }, mockHiddenDoc, mockWin);
+    assert.strictEqual(cRes.ok, true, 'click_send must find opacity:0 Send button in hidden background tab');
+    assert.strictEqual(cRes.clickedButton, true, 'must directly click Send button DOM rather than Enter fallback');
+    assert.strictEqual(cRes.method, 'click:Start task');
+    assert.strictEqual(sendClickedCount, 1);
+    assert.strictEqual(enterPressedCount, 0);
+  });
+
+  test('v2.3.9: stubborn background tab that refuses unfocused submit transiently activates tab, clicks Send button DOM, and restores user foreground tab', async () => {
+    let currentActiveTabId = 101; // User's active foreground tab
+    let workerTabActive = false;
+    let sendBtnEnabled = false;
+    let sendBtnClicks = 0;
+    const activationSequence = [];
+
+    const rootBody = makeSimpleElement('BODY', {});
+    const composer = makeSimpleElement('DIV', { className: 'text-input-field composer' });
+    const editor = makeSimpleElement('DIV', {
+      className: 'ql-editor textarea',
+      attrs: { contenteditable: 'true', role: 'textbox' }
+    });
+    const sendBtn = makeSimpleElement('BUTTON', {
+      className: 'send-button',
+      attrs: { 'aria-label': 'Send message', 'aria-disabled': 'true' },
+      onclick() {
+        if (!sendBtnEnabled) return;
+        sendBtnClicks += 1;
+        editor.textContent = '';
+        editor.innerText = '';
+        mockWin.location.href = 'https://gemini.google.com/app/conv_focused_ok';
+      }
+    });
+    composer.appendChild(editor);
+    composer.appendChild(sendBtn);
+    rootBody.appendChild(composer);
+
+    const mockWin = {
+      location: { href: 'https://gemini.google.com/app' },
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', backgroundColor: 'transparent' })
+    };
+    const mockDoc = {
+      get hidden() { return !workerTabActive; },
+      hasFocus: () => workerTabActive,
+      body: rootBody,
+      activeElement: editor,
+      createElement: (tg) => makeSimpleElement(tg, {}),
+      createTextNode: (t) => ({ nodeType: 3, nodeValue: t, textContent: t }),
+      createRange: () => ({ selectNodeContents() {}, collapse() {}, setStart() {} }),
+      // Simulate Chromium + Quill where ONLY focused execCommand enables the Send button, and Enter while unfocused does nothing!
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'insertText' && workerTabActive) {
+          editor.textContent = val;
+          editor.innerText = val;
+          sendBtnEnabled = true;
+          sendBtn.setAttribute('aria-disabled', 'false');
+          return true;
+        }
+        return false;
+      }
+    };
+
+    const userFgTab = { id: 101, windowId: 1, url: 'https://example.com/work', title: 'Work', active: true, status: 'complete' };
+    const workerTab = { id: 202, windowId: 1, url: 'https://gemini.google.com/app', title: 'Gemini', active: false, status: 'complete' };
+    let handoffTrace = '';
+
+    const mockChrome = {
+      runtime: { lastError: null },
+      storage: {
+        local: {
+          get(_k, cb) { cb({ [D.STORAGE_KEY]: D.mergeSettings({ omniBridgeEnabled: true, omniToken: 'tok_v239' }) }); },
+          set(_p, cb) { if (cb) cb(); }
+        }
+      },
+      scripting: {
+        insertCSS(_o, cb) { if (cb) cb(); },
+        executeScript(opts, cb) {
+          if (opts && opts.world === 'MAIN' && typeof opts.func === 'function' && Array.isArray(opts.args)) {
+            const res = mainWorldDispatchStep(opts.args[0], opts.args[1], mockDoc, mockWin);
+            if (cb) cb([{ result: res }]);
+            return Promise.resolve([{ result: res }]);
+          }
+          if (cb) cb([{ result: { ok: true } }]);
+          return Promise.resolve([{ result: { ok: true } }]);
+        }
+      },
+      tabs: {
+        query(q, cb) {
+          if (q && q.active === true) {
+            cb([currentActiveTabId === 202 ? workerTab : userFgTab]);
+            return;
+          }
+          cb([workerTab]);
+        },
+        get(id, cb) {
+          cb(id === 202 ? Object.assign({}, workerTab, { active: workerTabActive }) : Object.assign({}, userFgTab, { active: currentActiveTabId === 101 }));
+        },
+        update(id, props, cb) {
+          if (props && props.active === true) {
+            currentActiveTabId = id;
+            workerTabActive = id === 202;
+            workerTab.active = workerTabActive;
+            userFgTab.active = id === 101;
+            activationSequence.push(id);
+          }
+          if (cb) cb(id === 202 ? workerTab : userFgTab);
+        },
+        sendMessage(_id, msg, cb) {
+          if (msg.type === 'GMAH_OMNI_TAB_PROBE') {
+            cb({ ok: true, status: { url: mockWin.location.href, conversation_id: 'landing', busy: false, has_draft: false } });
+            return;
+          }
+          if (msg.type === 'GMAH_OMNI_DISPATCH') {
+            handoffTrace = (msg.params && msg.params.ui_trace) || '';
+            cb({ accepted: true, state: 'running', conversation_id: 'chat:conv_focused_ok', conversation_url: mockWin.location.href });
+            return;
+          }
+          cb({ ok: true });
+        }
+      }
+    };
+
+    const fastTimers = {
+      setTimeout: (fn) => setTimeout(fn, 0),
+      clearTimeout: (id) => clearTimeout(id),
+      setInterval: (fn, ms) => setInterval(fn, ms),
+      clearInterval: (id) => clearInterval(id)
+    };
+    const bridge = createOmniBgBridge({ chromeApi: mockChrome, timers: fastTimers, staggerMs: 0 });
+    const res = await bridge.allocateAndDispatch({
+      task_id: 'gwt_focus_fallback',
+      use_mention: false,
+      prompt: '顽固后台页瞬时唤醒直点发送'
+    });
+
+    assert.strictEqual(res.accepted, true, `expected transient focus fallback to succeed, got: ${JSON.stringify(res)}`);
+    assert.strictEqual(sendBtnClicks, 1, 'must click the real Send button DOM once tab is transiently activated');
+    assert.deepStrictEqual(activationSequence, [202, 101], 'must activate worker tab 202 and immediately restore user foreground tab 101');
+    assert.strictEqual(currentActiveTabId, 101, 'user foreground tab 101 must remain active after dispatch');
+    assert.ok(handoffTrace.includes('focus+click:Send message'), `expected focus+click trace, got: ${handoffTrace}`);
+    bridge.destroy();
+  });
 }
 
 module.exports = { runTests };

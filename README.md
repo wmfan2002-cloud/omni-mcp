@@ -95,7 +95,7 @@ Add to `~/.cursor/mcp.json` (or `~/.gemini/settings.json`):
 Add `https://mcp.example.com/mcp` as a custom MCP connector (for example named `omni-mcp`) and complete the OAuth 2.1 login prompt.
 - **Gemini Web note**: Some Gemini Web builds send an unauthenticated `initialize` probe when validating custom connector URLs. Set `auth.allow_unauthenticated_initialize: true` in `config.yaml` if connector validation rejects `401` (`tools/list` and `tools/call` remain strictly authenticated).
 
-## Parallel Web Gemini 4 Bridge (`gemini_web` + Chrome Extension v2.3.8)
+## Parallel Web Gemini 4 Bridge (`gemini_web` + Chrome Extension v2.3.9)
 
 You do **not** manually paste prompts into Gemini Web. Once the companion extension (`OmniMCP-Gemini-Extension.zip` / `browser-extension/omni-gemini-helper`) is loaded in Chrome or Edge and paired to your Hub or Local Gateway, any MCP-connected agent (Claude Code, Codex, Cursor) dispatches parallel workers directly via the built-in `gemini_web` tool:
 
