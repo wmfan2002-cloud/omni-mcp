@@ -7,11 +7,11 @@
 
   const STORAGE_KEY = (D && D.STORAGE_KEY) || 'gmah_settings_v1';
   const PAIRING_STORAGE_KEY = 'gmah_omni_pairing_v1';
-  const EXTENSION_VERSION = '2.3.9';
+  const EXTENSION_VERSION = '2.3.10';
   const WS_HEARTBEAT_MS = 18000;
   const ACTIVE_TASK_WATCHDOG_MS = 1400;
   const DISPATCH_STAGGER_MS = 650;
-  const NEW_TAB_READY_TIMEOUT_MS = 14000;
+  const NEW_TAB_READY_TIMEOUT_MS = 22000;
   const PAIR_SESSION_TTL_MS = 10 * 60 * 1000;
 
   /**
@@ -1450,35 +1450,185 @@
         } catch (_) {}
         flushEditorState(ed);
       }
-      try {
-        const lastCh = val.slice(-1) || '@';
-        if (typeof w.KeyboardEvent === 'function') {
-          ed.dispatchEvent(new w.KeyboardEvent('keydown', { key: lastCh, bubbles: true, composed: true }));
-          ed.dispatchEvent(new w.KeyboardEvent('keyup', { key: lastCh, bubbles: true, composed: true }));
-        }
-      } catch (_) {}
+      if (args.triggerMention) {
+        try {
+          const lastCh = val.slice(-1) || '@';
+          if (typeof w.KeyboardEvent === 'function') {
+            ed.dispatchEvent(new w.KeyboardEvent('keydown', { key: lastCh, bubbles: true, composed: true }));
+            ed.dispatchEvent(new w.KeyboardEvent('keyup', { key: lastCh, bubbles: true, composed: true }));
+          }
+        } catch (_) {}
+      }
       return { handled: true, ok: true, length: readEditor(ed).length };
     }
 
+    function collectMentionRows(diffWeakSet, editorEl) {
+      const all = walkDeep(d.body || d);
+      const rawRows = [];
+      const isInsideMentionContainer = (el) => {
+        let cur = el;
+        let depth = 0;
+        while (cur && cur.nodeType === 1 && depth++ < 18) {
+          const tg = (cur.tagName || '').toUpperCase();
+          const role = ((cur.getAttribute && cur.getAttribute('role')) || '').toLowerCase();
+          const cls = getCls(cur);
+          if (
+            isInsideOverlayMenu(cur) ||
+            role === 'listbox' ||
+            tg === 'MAT-AUTOCOMPLETE' ||
+            /\b(?:mat-mdc-autocomplete-panel|mat-autocomplete-panel|mention-menu|at-mention|autocomplete)\b/i.test(cls)
+          ) {
+            return true;
+          }
+          cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+        }
+        return false;
+      };
+      const isInteractiveMentionItem = (n) => {
+        const tg = (n.tagName || '').toUpperCase();
+        const role = ((n.getAttribute && n.getAttribute('role')) || '').toLowerCase();
+        const cls = getCls(n);
+        if (
+          role === 'option' ||
+          role === 'menuitem' ||
+          role === 'menuitemradio' ||
+          role === 'button' ||
+          tg === 'MAT-OPTION' ||
+          tg === 'MD-MENU-ITEM' ||
+          tg === 'GDS-MENU-ITEM' ||
+          tg === 'BUTTON' ||
+          tg === 'LI' ||
+          /\b(?:mat-mdc-option|mat-option|mat-mdc-menu-item|cdk-menu-item|mention-item|mention-option|autocomplete-item)\b/i.test(cls) ||
+          (n.getAttribute && n.getAttribute('tabindex') !== null)
+        ) {
+          return true;
+        }
+        if (typeof w.getComputedStyle === 'function') {
+          try {
+            const st = w.getComputedStyle(n);
+            if (st && st.cursor === 'pointer') return true;
+          } catch (_) {}
+        }
+        return false;
+      };
+
+      for (let i = 0; i < all.length; i++) {
+        const n = all[i];
+        if (editorEl && (n === editorEl || (typeof editorEl.contains === 'function' && editorEl.contains(n)))) {
+          continue;
+        }
+        // Allow mention popups mounted inside <rich-textarea> or <input-area-v2>; only exclude chat history & chrome bars.
+        if (hasDisallowedAncestor(n, /^(?:NAV|ASIDE|HEADER|USER-QUERY|MODEL-RESPONSE)$/)) continue;
+        if (!isVis(n, false) || isDisabled(n)) continue;
+        const inContainer = isInsideMentionContainer(n);
+        const inDiff = Boolean(diffWeakSet && !diffWeakSet.has(n));
+        if (!inContainer && !inDiff) continue;
+        if (!isInteractiveMentionItem(n)) continue;
+        const vocab = `${(n.getAttribute && n.getAttribute('aria-label')) || ''} ${getCls(n)}`;
+        if (NON_SEND_VOCAB_RE.test(vocab) && !inContainer) continue;
+        const lines = extractCleanLines(n);
+        if (lines.length === 0) continue;
+        const fullText = lines.join(' ').trim();
+        if (!fullText || fullText.length > 120) continue;
+        rawRows.push({ el: n, title: lines[0], fullText });
+      }
+
+      const rowEls = rawRows.map((r) => r.el);
+      return rawRows.filter((r) => {
+        let childCount = 0;
+        let firstChildIdx = -1;
+        for (let k = 0; k < rowEls.length; k++) {
+          if (rowEls[k] !== r.el && typeof r.el.contains === 'function' && r.el.contains(rowEls[k])) {
+            childCount++;
+            if (firstChildIdx < 0) firstChildIdx = k;
+            if (childCount >= 2) return false;
+          }
+        }
+        if (childCount === 1 && firstChildIdx >= 0 && rawRows[firstChildIdx].fullText === r.fullText) {
+          return false;
+        }
+        return true;
+      });
+    }
+
     if (step === 'pick_mention') {
+      const ed = findEditor();
       const targetNorm = String(args.mcpApp || '').trim().replace(/^@+/, '').toLowerCase();
-      const rows = collectMenuRows(w.__gmahPreMentionEls || null, null);
+      const rows = collectMentionRows(w.__gmahPreMentionEls || null, ed);
       let best = null;
       let bestSc = 0;
       for (let i = 0; i < rows.length; i++) {
         const clean = rows[i].fullText.replace(/^@+/, '').trim().toLowerCase();
-        if (clean === targetNorm || rows[i].title.replace(/^@+/, '').trim().toLowerCase() === targetNorm) {
+        const titleClean = rows[i].title.replace(/^@+/, '').trim().toLowerCase();
+        if (clean === targetNorm || titleClean === targetNorm) {
           best = rows[i];
           bestSc = 100;
           break;
         }
-        if (clean.startsWith(targetNorm + ' ') || clean.startsWith(targetNorm + '·') || clean.startsWith(targetNorm + '-')) {
+        if (
+          clean.startsWith(targetNorm + ' ') ||
+          clean.startsWith(targetNorm + '·') ||
+          clean.startsWith(targetNorm + '-') ||
+          titleClean.startsWith(targetNorm + ' ')
+        ) {
+          if (85 > bestSc) { best = rows[i]; bestSc = 85; }
+        } else if (targetNorm.length >= 2 && wordMatch(clean, targetNorm)) {
           if (70 > bestSc) { best = rows[i]; bestSc = 70; }
         }
       }
-      if (!best) return { handled: true, ok: false, pending: true };
+      if (!best) return { handled: true, ok: false, pending: true, openMentionRows: rows.length };
       fireSingleClick(best.el);
       return { handled: true, ok: true, chosen: best.fullText };
+    }
+
+    if (step === 'dismiss_mention_menu') {
+      const ed = findEditor();
+      const openRows = collectMentionRows(w.__gmahPreMentionEls || null, ed);
+      const all = walkDeep(d.body || d);
+      const backdrops = all.filter((n) => /\b(?:cdk-overlay-backdrop)\b/i.test(getCls(n)) && isVis(n, false));
+      let dismissed = 0;
+      if (openRows.length > 0 || backdrops.length > 0 || args.forceEscape) {
+        const esc = { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true, composed: true };
+        if (typeof w.KeyboardEvent === 'function') {
+          for (const tgt of [ed, openRows[0] && openRows[0].el, d.activeElement, d.body]) {
+            if (tgt && typeof tgt.dispatchEvent === 'function') {
+              try {
+                tgt.dispatchEvent(new w.KeyboardEvent('keydown', esc));
+                tgt.dispatchEvent(new w.KeyboardEvent('keyup', esc));
+                dismissed++;
+              } catch (_) {}
+            }
+          }
+        }
+        for (let i = backdrops.length - 1; i >= 0; i--) {
+          try { backdrops[i].click(); dismissed++; } catch (_) {}
+        }
+      }
+      w.__gmahPreMentionEls = null;
+      return { handled: true, ok: true, dismissed, hadOpenRows: openRows.length };
+    }
+
+    if (step === 'pulse_editor') {
+      const ed = findEditor();
+      if (!ed) return { handled: true, ok: false };
+      if (typeof ed.focus === 'function') {
+        try { ed.focus({ preventScroll: true }); } catch (_) { try { ed.focus(); } catch (_) {} }
+      }
+      try {
+        const tg = (ed.tagName || '').toUpperCase();
+        if (tg !== 'TEXTAREA' && tg !== 'INPUT') {
+          const range = d.createRange();
+          range.selectNodeContents(ed);
+          range.collapse(false);
+          const sel = w.getSelection();
+          if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+          if (d.execCommand('insertText', false, ' ')) {
+            d.execCommand('delete', false, null);
+          }
+        }
+      } catch (_) {}
+      flushEditorState(ed);
+      return { handled: true, ok: true, length: readEditor(ed).length };
     }
 
     if (step === 'click_send') {
@@ -1965,7 +2115,8 @@
         try {
           api.tabs.query(q, (tabs) => {
             void (api.runtime && api.runtime.lastError);
-            resolve(Array.isArray(tabs) && tabs[0] ? tabs[0] : null);
+            const hit = Array.isArray(tabs) ? tabs.find((t) => t && t.active === true) : null;
+            resolve(hit || null);
           });
         } catch (_) {
           resolve(null);
@@ -1991,116 +2142,40 @@
     }
 
     /**
-     * Serialized fallback when an unfocused background tab still did not submit after MAIN-world
-     * background click attempts: briefly activates the worker tab so Blink/Quill/Angular flush
-     * focus & enable the Send button DOM, clicks the Send button directly, verifies submission,
-     * and immediately restores the user's previous active tab.
+     * Serializes brief tab-level activation around the final prompt write + Send button DOM click
+     * when dispatching onto an inactive background tab (active: false).
+     * Does NOT call chrome.windows.update({ focused: true }), so OS focus stays in the user's
+     * terminal / IDE (Claude Code, Codex, VS Code), while inside Chrome Blink gets an active
+     * FrameSelection for native execCommand('insertText') + Angular Send button click, and the
+     * user's previous active Chrome tab is restored immediately in finally.
      */
-    function tryTransientFocusSendFallback(tabId, ctx) {
-      const run = transientFocusLock.then(() => doTransientFocusSend(tabId, ctx));
+    function withTransientTabActivation(tabId, fn) {
+      const run = transientFocusLock.then(async () => {
+        let transientlyActivated = false;
+        let restoreTabId = null;
+        if (api && api.tabs && typeof api.tabs.update === 'function' && typeof api.tabs.get === 'function') {
+          const targetTab = await getTabInfoSafe(tabId);
+          if (targetTab && targetTab.active === false) {
+            const prevActive = await queryActiveTabInWindow(targetTab.windowId);
+            if (prevActive && typeof prevActive.id === 'number' && prevActive.id !== tabId) {
+              restoreTabId = prevActive.id;
+            }
+            transientlyActivated = await setTabActiveSafe(tabId);
+            if (transientlyActivated) {
+              await waitMs(110);
+            }
+          }
+        }
+        try {
+          return await fn({ transientlyActivated });
+        } finally {
+          if (transientlyActivated && restoreTabId !== null) {
+            await setTabActiveSafe(restoreTabId);
+          }
+        }
+      });
       transientFocusLock = run.then(() => undefined, () => undefined);
       return run;
-    }
-
-    async function doTransientFocusSend(tabId, ctx) {
-      const { isCancelled, preSendSnap, useMention, mcpApp, promptText } = ctx;
-      let mentionSelected = Boolean(ctx.mentionSelected);
-      if (isCancelled()) return { confirmed: false, cancelled: true, mentionSelected };
-      if (!api || !api.tabs || typeof api.tabs.update !== 'function') {
-        return { confirmed: false, mentionSelected };
-      }
-      const targetTab = await getTabInfoSafe(tabId);
-      if (!targetTab || targetTab.active === true) {
-        return { confirmed: false, mentionSelected };
-      }
-      const prevActive = await queryActiveTabInWindow(targetTab.windowId);
-      const restoreTabId =
-        prevActive && typeof prevActive.id === 'number' && prevActive.id !== tabId ? prevActive.id : null;
-
-      let confirmed = false;
-      let finalUrl = (preSendSnap && preSendSnap.url) || '';
-      let method = '';
-      try {
-        const activated = await setTabActiveSafe(tabId);
-        if (!activated) return { confirmed: false, mentionSelected };
-        await waitMs(130);
-        if (isCancelled()) return { confirmed: false, cancelled: true, mentionSelected };
-
-        const checkArgs = {
-          preUrl: (preSendSnap && preSendSnap.url) || '',
-          userTurnsBefore: (preSendSnap && preSendSnap.userTurns) || 0,
-          asstTurnsBefore: (preSendSnap && preSendSnap.asstTurns) || 0,
-          wroteNonEmpty: true
-        };
-        const chkInitial = await execMainWorldStep(tabId, 'check_submitted', checkArgs);
-        if (chkInitial) finalUrl = chkInitial.url || finalUrl;
-        if (chkInitial && chkInitial.submitted) {
-          return { confirmed: true, finalUrl, method: 'focus_flush', mentionSelected };
-        }
-
-        // Attempt 1 while focused: directly click the Send button DOM
-        let sendAttempt = await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: false });
-
-        // If Send button was still unmounted/disabled because Quill ignored the unfocused background write,
-        // re-write the prompt now that the tab has active focus (so execCommand('insertText') runs natively).
-        if (!sendAttempt || !sendAttempt.clickedButton) {
-          if (useMention) {
-            await execMainWorldStep(tabId, 'write_editor', { text: `@${mcpApp}`, mode: 'replace' });
-            let mPick = null;
-            for (let i = 0; i < 6; i++) {
-              await waitMs(95);
-              mPick = await execMainWorldStep(tabId, 'pick_mention', { mcpApp });
-              if (mPick && mPick.ok) break;
-            }
-            if (mPick && mPick.ok) {
-              mentionSelected = true;
-              await waitMs(120);
-              await execMainWorldStep(tabId, 'write_editor', { text: ` ${promptText}`, mode: 'append' });
-            } else {
-              await execMainWorldStep(tabId, 'write_editor', {
-                text: `@${mcpApp} ${promptText}`,
-                mode: 'replace'
-              });
-            }
-          } else {
-            await execMainWorldStep(tabId, 'write_editor', { text: promptText, mode: 'replace' });
-          }
-          await waitMs(110);
-          for (let i = 0; i < 8; i++) {
-            if (isCancelled()) return { confirmed: false, cancelled: true, mentionSelected };
-            sendAttempt = await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: i === 7 });
-            if (sendAttempt && sendAttempt.clickedButton) break;
-            if (sendAttempt && sendAttempt.ok && i === 7) break;
-            await waitMs(95);
-          }
-        }
-
-        if (sendAttempt && sendAttempt.method) {
-          method = `focus+${sendAttempt.method}`;
-        }
-
-        for (let step = 0; step < 12; step++) {
-          await waitMs(120);
-          const chk = await execMainWorldStep(tabId, 'check_submitted', checkArgs);
-          if (chk) finalUrl = chk.url || finalUrl;
-          if (chk && chk.submitted) {
-            confirmed = true;
-            break;
-          }
-          if (step === 4) {
-            if (isCancelled()) return { confirmed: false, cancelled: true, mentionSelected };
-            const retryBtn = await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: false });
-            if (retryBtn && retryBtn.clickedButton) {
-              method = `focus+${retryBtn.method}`;
-            }
-          }
-        }
-        return { confirmed, finalUrl, method, mentionSelected };
-      } finally {
-        if (restoreTabId !== null) {
-          await setTabActiveSafe(restoreTabId);
-        }
-      }
     }
 
     /**
@@ -2141,9 +2216,11 @@
       };
       if (needsHydration()) {
         // Model and mode controls hydrate independently. In particular, a loaded model label does
-        // not mean the Chat/Task pills have mounted yet on a cold background tab.
-        for (let h = 0; h < 30 && needsHydration(); h++) {
-          await waitMs(180);
+        // not mean the Chat/Task pills have mounted yet on a cold background tab (allow up to 12s).
+        const maxHydrateTicks = isColdNewTab ? 60 : 50;
+        for (let h = 0; h < maxHydrateTicks && needsHydration(); h++) {
+          if (isCancelled()) return cancelledResult();
+          await waitMs(200);
           const nextPrep = await execMainWorldStep(tabId, 'prepare', { skipCloseMenus: true });
           if (nextPrep && nextPrep.ok) prep = nextPrep;
         }
@@ -2294,129 +2371,172 @@
       }
       if (isCancelled()) return cancelledResult();
 
-      // Re-snapshot turn baseline after mode/model switch before typing prompt
-      const preSendSnap = (await execMainWorldStep(tabId, 'prepare', { skipCloseMenus: true })) || prep;
       const mcpApp = String(dispatchPayload.mcp_app || '').trim().replace(/^@+/, '');
       const useMention = dispatchPayload.use_mention !== false && Boolean(mcpApp);
       const promptText = String(dispatchPayload.prompt || '').trim();
       if (isCancelled()) return cancelledResult();
-      let mentionSelected = false;
-      let wroteLen = 0;
 
-      // 4. Write @MCP mention + Prompt
-      if (useMention) {
-        await execMainWorldStep(tabId, 'write_editor', { text: `@${mcpApp}`, mode: 'replace' });
-        let mPick = null;
-        for (let i = 0; i < 8; i++) {
-          await waitMs(110);
-          mPick = await execMainWorldStep(tabId, 'pick_mention', { mcpApp });
-          if (mPick && mPick.ok) break;
-        }
-        if (mPick && mPick.ok) {
-          mentionSelected = true;
-          await waitMs(150);
-          const wApp = await execMainWorldStep(tabId, 'write_editor', { text: ` ${promptText}`, mode: 'append' });
-          wroteLen = (wApp && wApp.length) || 0;
-        } else {
-          const wFull = await execMainWorldStep(tabId, 'write_editor', {
-            text: `@${mcpApp} ${promptText}`,
-            mode: 'replace'
-          });
-          wroteLen = (wFull && wFull.length) || 0;
-        }
-      } else {
-        const wPlain = await execMainWorldStep(tabId, 'write_editor', { text: promptText, mode: 'replace' });
-        wroteLen = (wPlain && wPlain.length) || 0;
-      }
-
-      if (wroteLen === 0) {
-        return { accepted: false, error: `未能将任务文本写入输入框 (${trace.join(' · ')})` };
-      }
-      if (isCancelled()) {
-        await execMainWorldStep(tabId, 'write_editor', { text: '', mode: 'clear' });
-        return cancelledResult();
-      }
-
-      // 5. Click ↑ Send button & confirm genuine submission
-      await waitMs(130);
-      let sendRes = null;
-      for (let i = 0; i < 12; i++) {
+      // 4 & 5. Briefly activate inactive background tab (tab-only, without stealing OS window focus)
+      // right before writing @MCP mention + prompt and clicking the Send button DOM, then immediately restore.
+      return await withTransientTabActivation(tabId, async ({ transientlyActivated }) => {
         if (isCancelled()) return cancelledResult();
-        sendRes = await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: i === 11 });
-        if (sendRes && sendRes.clickedButton) break;
-        if (sendRes && sendRes.ok && i === 11) break;
-        await waitMs(110);
-      }
+        const preSendSnap = (await execMainWorldStep(tabId, 'prepare', { skipCloseMenus: true })) || prep;
+        let mentionSelected = false;
+        let wroteLen = 0;
 
-      let confirmed = false;
-      let finalUrl = preSendSnap.url || '';
-      for (let step = 0; step < 18; step++) {
-        await waitMs(160);
-        const chk = await execMainWorldStep(tabId, 'check_submitted', {
-          preUrl: preSendSnap.url || '',
-          userTurnsBefore: preSendSnap.userTurns || 0,
-          asstTurnsBefore: preSendSnap.asstTurns || 0,
-          wroteNonEmpty: true
-        });
-        if (chk) finalUrl = chk.url || finalUrl;
-        if (chk && chk.submitted) {
-          confirmed = true;
-          break;
-        }
-        if (step === 2 || step === 7 || step === 12) {
-          if (isCancelled()) return cancelledResult();
-          const retrySend = await execMainWorldStep(tabId, 'click_send', {
-            allowEnterFallback: step === 12,
-            alsoPressEnter: step === 12
+        if (useMention) {
+          await execMainWorldStep(tabId, 'write_editor', {
+            text: `@${mcpApp}`,
+            mode: 'replace',
+            triggerMention: true
           });
-          if (retrySend && (retrySend.clickedButton || (retrySend.ok && (!sendRes || !sendRes.clickedButton)))) {
-            sendRes = retrySend;
+          let mPick = null;
+          for (let i = 0; i < 8; i++) {
+            await waitMs(100);
+            mPick = await execMainWorldStep(tabId, 'pick_mention', { mcpApp });
+            if (mPick && mPick.ok) break;
           }
+          if (mPick && mPick.ok) {
+            mentionSelected = true;
+            await waitMs(130);
+            await execMainWorldStep(tabId, 'dismiss_mention_menu', {});
+            const wApp = await execMainWorldStep(tabId, 'write_editor', {
+              text: ` ${promptText}`,
+              mode: 'append',
+              triggerMention: false
+            });
+            wroteLen = (wApp && wApp.length) || 0;
+          } else {
+            // Close unpicked @mention autocomplete popup before & after writing full text so it never blocks Send!
+            await execMainWorldStep(tabId, 'dismiss_mention_menu', { forceEscape: true });
+            await waitMs(60);
+            const wFull = await execMainWorldStep(tabId, 'write_editor', {
+              text: `@${mcpApp} ${promptText}`,
+              mode: 'replace',
+              triggerMention: false
+            });
+            wroteLen = (wFull && wFull.length) || 0;
+            await execMainWorldStep(tabId, 'dismiss_mention_menu', { forceEscape: true });
+          }
+        } else {
+          const wPlain = await execMainWorldStep(tabId, 'write_editor', {
+            text: promptText,
+            mode: 'replace',
+            triggerMention: false
+          });
+          wroteLen = (wPlain && wPlain.length) || 0;
         }
-      }
 
-      if (!confirmed && !isCancelled()) {
-        const focusFallback = await tryTransientFocusSendFallback(tabId, {
-          isCancelled,
-          preSendSnap,
-          useMention,
-          mcpApp,
-          promptText,
-          mentionSelected
-        });
-        if (focusFallback && focusFallback.cancelled) {
+        if (wroteLen === 0) {
+          return { accepted: false, error: `未能将任务文本写入输入框 (${trace.join(' · ')})` };
+        }
+        if (isCancelled()) {
           await execMainWorldStep(tabId, 'write_editor', { text: '', mode: 'clear' });
           return cancelledResult();
         }
-        if (focusFallback && focusFallback.confirmed) {
-          confirmed = true;
-          finalUrl = focusFallback.finalUrl || finalUrl;
-          mentionSelected = Boolean(focusFallback.mentionSelected);
-          if (focusFallback.method) {
-            sendRes = { ok: true, method: focusFallback.method, clickedButton: true };
+
+        // Ensure no open @mention popup intercepts the Send button click
+        await execMainWorldStep(tabId, 'dismiss_mention_menu', {});
+        await waitMs(110);
+
+        let sendRes = null;
+        for (let i = 0; i < 12; i++) {
+          if (isCancelled()) {
+            await execMainWorldStep(tabId, 'write_editor', { text: '', mode: 'clear' });
+            return cancelledResult();
+          }
+          sendRes = await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: i === 11 });
+          if (sendRes && sendRes.clickedButton) break;
+          if (sendRes && sendRes.ok && i === 11) break;
+          await waitMs(100);
+        }
+
+        let confirmed = false;
+        let finalUrl = preSendSnap.url || '';
+        for (let step = 0; step < 18; step++) {
+          await waitMs(140);
+          const chk = await execMainWorldStep(tabId, 'check_submitted', {
+            preUrl: preSendSnap.url || '',
+            userTurnsBefore: preSendSnap.userTurns || 0,
+            asstTurnsBefore: preSendSnap.asstTurns || 0,
+            wroteNonEmpty: true
+          });
+          if (chk) finalUrl = chk.url || finalUrl;
+          if (chk && chk.submitted) {
+            confirmed = true;
+            break;
+          }
+          if (step === 3) {
+            // Self-heal 1: dismiss any residual @mention popup, fire a native Blink edit pulse, and click Send DOM again
+            if (isCancelled()) {
+              await execMainWorldStep(tabId, 'write_editor', { text: '', mode: 'clear' });
+              return cancelledResult();
+            }
+            await execMainWorldStep(tabId, 'dismiss_mention_menu', { forceEscape: true });
+            await execMainWorldStep(tabId, 'pulse_editor', {});
+            await waitMs(70);
+            const retryPulse = await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: false });
+            if (retryPulse && retryPulse.clickedButton) sendRes = retryPulse;
+          } else if (step === 8 && useMention && !mentionSelected) {
+            // Self-heal 2: in Gemini modes (such as Task mode) where @extension chips aren't selectable and
+            // an unresolved leading @token blocks submission, rewrite clean promptText and click Send DOM.
+            if (isCancelled()) {
+              await execMainWorldStep(tabId, 'write_editor', { text: '', mode: 'clear' });
+              return cancelledResult();
+            }
+            await execMainWorldStep(tabId, 'dismiss_mention_menu', { forceEscape: true });
+            await execMainWorldStep(tabId, 'write_editor', {
+              text: promptText,
+              mode: 'replace',
+              triggerMention: false
+            });
+            await waitMs(90);
+            const retryPlain = await execMainWorldStep(tabId, 'click_send', { allowEnterFallback: false });
+            if (retryPlain && retryPlain.clickedButton) sendRes = retryPlain;
+          } else if (step === 13) {
+            if (isCancelled()) {
+              await execMainWorldStep(tabId, 'write_editor', { text: '', mode: 'clear' });
+              return cancelledResult();
+            }
+            await execMainWorldStep(tabId, 'dismiss_mention_menu', { forceEscape: true });
+            const retryFinal = await execMainWorldStep(tabId, 'click_send', {
+              allowEnterFallback: true,
+              alsoPressEnter: true
+            });
+            if (retryFinal && (retryFinal.clickedButton || (retryFinal.ok && (!sendRes || !sendRes.clickedButton)))) {
+              sendRes = retryFinal;
+            }
           }
         }
-      }
 
-      if (!confirmed) {
-        await execMainWorldStep(tabId, 'write_editor', { text: '', mode: 'clear' });
+        if (!confirmed) {
+          await execMainWorldStep(tabId, 'write_editor', { text: '', mode: 'clear' });
+          const rawMethod = (sendRes && sendRes.method) || 'none';
+          const methodTag = transientlyActivated && !rawMethod.startsWith('focus+') ? `focus+${rawMethod}` : rawMethod;
+          return {
+            accepted: false,
+            error: `消息已写入但发送未生效（${trace.join(' · ')} · send=${methodTag}）`
+          };
+        }
+
+        if (sendRes && sendRes.method) {
+          const methodTag =
+            transientlyActivated && !sendRes.method.startsWith('focus+')
+              ? `focus+${sendRes.method}`
+              : sendRes.method;
+          trace.push(`发送=${methodTag}`);
+        }
         return {
-          accepted: false,
-          error: `消息已写入但发送未生效（${trace.join(' · ')} · send=${(sendRes && sendRes.method) || 'none'}）`
+          accepted: true,
+          handledByMainWorld: true,
+          mentionChipSelected: mentionSelected,
+          baselineTurnCount: preSendSnap.asstTurns || 0,
+          conversationUrl: finalUrl,
+          detectedMode: preSendSnap.currentMode || execSpec.mode || '',
+          detectedModel: preSendSnap.currentModel || '',
+          uiTrace: trace.join(' · ')
         };
-      }
-
-      if (sendRes && sendRes.method) trace.push(`发送=${sendRes.method}`);
-      return {
-        accepted: true,
-        handledByMainWorld: true,
-        mentionChipSelected: mentionSelected,
-        baselineTurnCount: preSendSnap.asstTurns || 0,
-        conversationUrl: finalUrl,
-        detectedMode: preSendSnap.currentMode || execSpec.mode || '',
-        detectedModel: preSendSnap.currentModel || '',
-        uiTrace: trace.join(' · ')
-      };
+      });
     }
 
     async function collectLiveGeminiTabs() {
@@ -2689,7 +2809,7 @@
         }
         await waitMs(350);
       }
-      throw new Error(`新建的 Gemini 标签页 (#${tabId}) 在 14 秒内未能加载就绪`);
+      throw new Error(`新建的 Gemini 标签页 (#${tabId}) 在 22 秒内未能加载就绪`);
     }
 
     function allocateAndDispatch(params) {

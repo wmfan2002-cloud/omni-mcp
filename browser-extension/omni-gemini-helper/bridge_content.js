@@ -1187,8 +1187,8 @@
       const wanted = D && D.sanitizeComposerMode ? D.sanitizeComposerMode(targetMode, '') : '';
       if (!wanted) return { ok: true, skipped: true };
       let controls = findComposerModeControls(doc, win);
-      for (let i = 0; i < 30 && !(controls.chatEl && controls.taskEl); i++) {
-        await waitMs(180);
+      for (let i = 0; i < 60 && !(controls.chatEl && controls.taskEl); i++) {
+        await waitMs(200);
         controls = findComposerModeControls(doc, win);
       }
       const targetEl = wanted === 'task' ? controls.taskEl : controls.chatEl;

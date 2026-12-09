@@ -1,7 +1,7 @@
 # Privacy Policy for Omni-MCP Gemini Parallel Helper
 
 **Last updated:** 2026-12-09  
-**Extension Version:** 2.3.9
+**Extension Version:** 2.3.10
 
 ## 1. Overview
 Omni-MCP Gemini Parallel Helper ("the Extension", derived from the MIT-licensed KenEasy Gemini MCP Auto Helper v2.2) is an open-source browser extension for Google Gemini (`https://gemini.google.com/*`). It automates MCP (Model Context Protocol) tool permission approvals, continuation chips, default model locking, and—when explicitly configured by the user—bridges local Coding Agents to parallel Gemini Web tabs through the user's own `omni-mcp` Hub or Local Standalone Gateway.

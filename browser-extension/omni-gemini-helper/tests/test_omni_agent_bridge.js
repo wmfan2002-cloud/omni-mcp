@@ -2153,6 +2153,243 @@ function runTests(test) {
     assert.ok(handoffTrace.includes('focus+click:Send message'), `expected focus+click trace, got: ${handoffTrace}`);
     bridge.destroy();
   });
+
+  test('v2.3.10: cold tab waits up to 12s for Chat/Task controls, picks @mention inside <rich-textarea> or dismisses unpicked @menu so Send is never blocked', async () => {
+    // Part A: @mention option mounted inside <rich-textarea> is discovered & picked cleanly
+    const bodyA = makeSimpleElement('BODY', {});
+    const richTa = makeSimpleElement('RICH-TEXTAREA', {});
+    const edA = makeSimpleElement('DIV', {
+      className: 'ql-editor',
+      attrs: { contenteditable: 'true', role: 'textbox' }
+    });
+    const popupInsideRichTa = makeSimpleElement('DIV', {
+      className: 'mention-menu',
+      attrs: { role: 'listbox' }
+    });
+    let pickedChip = false;
+    const optConnector = makeSimpleElement('MAT-OPTION', {
+      attrs: { role: 'option' },
+      textContent: 'omni-mcp',
+      innerText: 'omni-mcp',
+      onclick() {
+        pickedChip = true;
+        popupInsideRichTa.hidden = true;
+      }
+    });
+    popupInsideRichTa.appendChild(optConnector);
+    popupInsideRichTa.hidden = true;
+    richTa.appendChild(edA);
+    richTa.appendChild(popupInsideRichTa);
+    bodyA.appendChild(richTa);
+
+    const docA = {
+      hidden: false,
+      hasFocus: () => true,
+      body: bodyA,
+      activeElement: edA,
+      createElement: (tg) => makeSimpleElement(tg, {}),
+      createTextNode: (t) => ({ nodeType: 3, nodeValue: t, textContent: t }),
+      createRange: () => ({ selectNodeContents() {}, collapse() {}, setStart() {} }),
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'insertText') {
+          edA.textContent = (edA.textContent || '') + val;
+          edA.innerText = edA.textContent;
+          if (String(val).startsWith('@')) popupInsideRichTa.hidden = false;
+          return true;
+        }
+        return false;
+      }
+    };
+    const winA = {
+      location: { href: 'https://gemini.google.com/app' },
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', backgroundColor: 'transparent' })
+    };
+
+    mainWorldDispatchStep('write_editor', { text: '@omni-mcp', mode: 'replace', triggerMention: true }, docA, winA);
+    const pickRes = mainWorldDispatchStep('pick_mention', { mcpApp: 'omni-mcp' }, docA, winA);
+    assert.strictEqual(pickRes.ok, true, 'must discover @mention option even when mounted inside <rich-textarea>');
+    assert.strictEqual(pickedChip, true);
+
+    // Part B: Cold new tab whose Chat/Task pills mount after 42 hydration ticks (~8.4s), AND whose @mention menu has NO match
+    // (blocking Send until Escape dismisses the open @ menu!)
+    let hydrateCalls = 0;
+    let modeMounted = false;
+    let activeMode = 'chat';
+    let mentionPopupBlockingSend = false;
+    let submittedFinal = '';
+
+    const bodyB = makeSimpleElement('BODY', {});
+    const modeBarB = makeSimpleElement('DIV', { className: 'mode-bar' });
+    const chatB = makeSimpleElement('BUTTON', {
+      textContent: 'Chat',
+      innerText: 'Chat',
+      attrs: { 'aria-pressed': 'true' },
+      onclick() {
+        activeMode = 'chat';
+        chatB.setAttribute('aria-pressed', 'true');
+        taskB.setAttribute('aria-pressed', 'false');
+      }
+    });
+    const taskB = makeSimpleElement('BUTTON', {
+      textContent: 'Task',
+      innerText: 'Task',
+      attrs: { 'aria-pressed': 'false' },
+      onclick() {
+        activeMode = 'task';
+        taskB.setAttribute('aria-pressed', 'true');
+        chatB.setAttribute('aria-pressed', 'false');
+      }
+    });
+    const compB = makeSimpleElement('DIV', { className: 'text-input-field composer' });
+    const edB = makeSimpleElement('DIV', {
+      className: 'ql-editor',
+      attrs: { contenteditable: 'true', role: 'textbox' }
+    });
+    const origEdBDispatch = edB.dispatchEvent.bind(edB);
+    edB.dispatchEvent = (ev) => {
+      origEdBDispatch(ev);
+      if (ev && ev.type === 'keydown' && ev.key === 'Escape') {
+        mentionPopupBlockingSend = false;
+        unmatchedMenu.hidden = true;
+      }
+      return true;
+    };
+    const unmatchedMenu = makeSimpleElement('DIV', { className: 'mention-menu', attrs: { role: 'listbox' } });
+    unmatchedMenu.appendChild(makeSimpleElement('MAT-OPTION', { attrs: { role: 'option' }, textContent: 'Gmail', innerText: 'Gmail' }));
+    unmatchedMenu.hidden = true;
+
+    const sendB = makeSimpleElement('BUTTON', {
+      className: 'send-button',
+      attrs: { 'aria-label': 'Send message' },
+      onclick() {
+        if (mentionPopupBlockingSend) return; // Simulates open @ dropdown swallowing/blocking Send!
+        const txt = String(edB.innerText || edB.textContent || '').trim();
+        if (!txt) return;
+        submittedFinal = txt;
+        edB.textContent = '';
+        edB.innerText = '';
+        winB.location.href = 'https://gemini.google.com/app/conv_v2310_ok';
+      }
+    });
+    compB.appendChild(edB);
+    compB.appendChild(unmatchedMenu);
+    compB.appendChild(sendB);
+    bodyB.appendChild(modeBarB);
+    bodyB.appendChild(compB);
+
+    const winB = {
+      location: { href: 'https://gemini.google.com/app' },
+      KeyboardEvent: function (type, init) { return Object.assign({ type }, init || {}); },
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', backgroundColor: 'transparent' })
+    };
+    const docB = {
+      hidden: false,
+      hasFocus: () => true,
+      body: bodyB,
+      activeElement: edB,
+      createElement: (tg) => makeSimpleElement(tg, {}),
+      createTextNode: (t) => ({ nodeType: 3, nodeValue: t, textContent: t }),
+      createRange: () => ({ selectNodeContents() {}, collapse() {}, setStart() {} }),
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'insertText') {
+          edB.textContent = val;
+          edB.innerText = val;
+          if (String(val).startsWith('@')) {
+            mentionPopupBlockingSend = true;
+            unmatchedMenu.hidden = false;
+          }
+          return true;
+        }
+        return false;
+      }
+    };
+
+    const coldTab = { id: 303, windowId: 1, url: 'https://gemini.google.com/app', title: 'Gemini', active: false, status: 'complete' };
+    const fgTab = { id: 101, windowId: 1, url: 'https://example.com', title: 'FG', active: true, status: 'complete' };
+    let curActive = 101;
+    const mockChromeB = {
+      runtime: { lastError: null },
+      storage: {
+        local: {
+          get(_k, cb) { cb({ [D.STORAGE_KEY]: D.mergeSettings({ omniBridgeEnabled: true, omniToken: 'tok_v2310' }) }); },
+          set(_p, cb) { if (cb) cb(); }
+        }
+      },
+      scripting: {
+        insertCSS(_o, cb) { if (cb) cb(); },
+        executeScript(opts, cb) {
+          if (opts && opts.world === 'MAIN' && Array.isArray(opts.args)) {
+            if (opts.args[0] === 'prepare') {
+              hydrateCalls += 1;
+              if (hydrateCalls >= 42 && !modeMounted) {
+                modeMounted = true;
+                modeBarB.appendChild(chatB);
+                modeBarB.appendChild(taskB);
+              }
+            }
+            const res = mainWorldDispatchStep(opts.args[0], opts.args[1], docB, winB);
+            if (cb) cb([{ result: res }]);
+            return Promise.resolve([{ result: res }]);
+          }
+          if (cb) cb([{ result: { ok: true } }]);
+          return Promise.resolve([{ result: { ok: true } }]);
+        }
+      },
+      tabs: {
+        query(q, cb) {
+          if (q && q.active === true) { cb([curActive === 303 ? coldTab : fgTab]); return; }
+          cb([coldTab]);
+        },
+        get(id, cb) { cb(id === 303 ? coldTab : fgTab); },
+        create(_p, cb) { cb(coldTab); },
+        update(id, props, cb) {
+          if (props && props.active === true) {
+            curActive = id;
+            coldTab.active = id === 303;
+            fgTab.active = id === 101;
+          }
+          if (cb) cb(id === 303 ? coldTab : fgTab);
+        },
+        sendMessage(_id, msg, cb) {
+          if (msg.type === 'GMAH_OMNI_TAB_PROBE') {
+            cb({ ok: true, status: { url: winB.location.href, conversation_id: 'landing', busy: false, has_draft: false } });
+            return;
+          }
+          if (msg.type === 'GMAH_OMNI_DISPATCH') {
+            cb({ accepted: true, state: 'running', conversation_id: 'chat:conv_v2310_ok', conversation_url: winB.location.href });
+            return;
+          }
+          cb({ ok: true });
+        }
+      }
+    };
+
+    const bridgeB = createOmniBgBridge({
+      chromeApi: mockChromeB,
+      timers: {
+        setTimeout: (fn) => setTimeout(fn, 0),
+        clearTimeout: (id) => clearTimeout(id),
+        setInterval: (fn, ms) => setInterval(fn, ms),
+        clearInterval: (id) => clearInterval(id)
+      },
+      staggerMs: 0
+    });
+    const outB = await bridgeB.allocateAndDispatch({
+      task_id: 'gwt_cold_10s',
+      new_tab: true,
+      mode: 'task',
+      mcp_app: 'custom-connector',
+      prompt: '冷启动延迟水合与弹窗关闭测试'
+    });
+    assert.strictEqual(outB.accepted, true, `expected cold tab 42-tick hydration + Escape @menu dismissal to succeed, got: ${JSON.stringify(outB)}`);
+    assert.strictEqual(activeMode, 'task', 'must wait >8s (42 ticks) for Task mode pill and switch cleanly');
+    assert.strictEqual(mentionPopupBlockingSend, false, 'must dismiss unpicked @mention dropdown via Escape before clicking Send');
+    assert.ok(submittedFinal.includes('冷启动延迟水合与弹窗关闭测试'));
+    assert.strictEqual(curActive, 101, 'must restore foreground tab 101 after submission');
+    bridgeB.destroy();
+  });
 }
 
 module.exports = { runTests };
