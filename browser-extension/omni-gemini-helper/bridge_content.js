@@ -91,6 +91,9 @@
   const PROGRESS_NOISE_LINE_RE =
     /^(?:thinking|show\s*thinking|hide\s*thinking|thought\s*process|thoughts?|expand|collapse|check|done|expand_more|expand_less|chevron_right|keyboard_arrow_down|keyboard_arrow_up|psychology|auto_awesome|思考(?:中|过程)?|显示思路|隐藏思路|展开|收起)$/i;
 
+  const TERMINAL_PROGRESS_RE =
+    /^(?:complete|completed|done|finished|all\s+done|task\s+complete(?:d)?|已完成|完成|任务已完成|任務已完成)$/i;
+
   function isStrictlyVisibleElement(el, win) {
     if (!el || el.nodeType !== 1) return false;
     if (el.hidden === true || el.disabled === true) return false;
@@ -135,15 +138,47 @@
     return false;
   }
 
-  function hasActiveTurnSpinnerOrPendingApproval(turnEl, doc, win) {
+  function isDeterminateFinishedProgressBar(el) {
+    if (!el || el.nodeType !== 1) return false;
+    const tg = (el.tagName || '').toUpperCase();
+    const role = ((el.getAttribute && el.getAttribute('role')) || '').toLowerCase();
+    if (tg !== 'MAT-PROGRESS-BAR' && tg !== 'MAT-PROGRESS-SPINNER' && role !== 'progressbar') {
+      return false;
+    }
+    if (el.getAttribute) {
+      const mode = String(el.getAttribute('mode') || '').toLowerCase();
+      const nowAttr = el.getAttribute('aria-valuenow');
+      const maxAttr = el.getAttribute('aria-valuemax');
+      if (nowAttr !== null && nowAttr !== '') {
+        const nowNum = Number(nowAttr);
+        const maxNum = maxAttr !== null && maxAttr !== '' ? Number(maxAttr) : 100;
+        if (Number.isFinite(nowNum) && Number.isFinite(maxNum) && maxNum > 0 && nowNum >= maxNum) {
+          return true;
+        }
+      }
+      if (mode === 'determinate' && (nowAttr === null || nowAttr === '' || Number(nowAttr) >= 100)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function hasActiveTurnSpinner(turnEl, win) {
     if (turnEl && typeof turnEl.querySelectorAll === 'function') {
       try {
         const spinners = turnEl.querySelectorAll(ACTIVE_TURN_SPINNER_SELECTOR);
         for (let i = 0; i < spinners.length; i++) {
-          if (isStrictlyVisibleElement(spinners[i], win)) return true;
+          const sp = spinners[i];
+          if (!sp || (E && E.isIgnoredAncestor && E.isIgnoredAncestor(sp))) continue;
+          if (isDeterminateFinishedProgressBar(sp)) continue;
+          if (isStrictlyVisibleElement(sp, win)) return true;
         }
       } catch (_) {}
     }
+    return false;
+  }
+
+  function hasPendingMcpApproval(turnEl, doc, win, eng) {
     // Check if an unclicked MCP tool approval button ("Always allow" / "始终允许" / "Allow") is awaiting click
     if (doc && D && Array.isArray(D.DEFAULT_SETTINGS && D.DEFAULT_SETTINGS.alwaysAllowKeywords)) {
       const allowKws = D.DEFAULT_SETTINGS.alwaysAllowKeywords.concat(D.DEFAULT_SETTINGS.singleAllowKeywords || []);
@@ -151,7 +186,17 @@
       for (let i = 0; i < btns.length; i++) {
         const b = btns[i];
         if (!b || b.disabled === true) continue;
+        if (E && E.isIgnoredAncestor && E.isIgnoredAncestor(b)) continue;
+        if (eng && eng.clickedElements && typeof eng.clickedElements.has === 'function' && eng.clickedElements.has(b)) {
+          continue;
+        }
         if (b.closest && b.closest('#gmah-hud, nav, aside, header, rich-textarea')) continue;
+        if (b.closest) {
+          try {
+            const ownerTurn = b.closest('model-response, .model-response');
+            if (ownerTurn && turnEl && ownerTurn !== turnEl) continue;
+          } catch (_) {}
+        }
         if (!isStrictlyVisibleElement(b, win)) continue;
         const lbl = (E && E.getElementLabel ? E.getElementLabel(b) : String(b.innerText || b.textContent || '')).trim();
         if (lbl && lbl.length <= 28 && D.matchButtonLabel && D.matchButtonLabel(lbl, allowKws, { mode: 'exact' })) {
@@ -160,6 +205,10 @@
       }
     }
     return false;
+  }
+
+  function hasActiveTurnSpinnerOrPendingApproval(turnEl, doc, win, eng) {
+    return hasActiveTurnSpinner(turnEl, win) || hasPendingMcpApproval(turnEl, doc, win, eng);
   }
 
   function extractLiveThinkingProgress(turnEl, doc, win) {
@@ -276,16 +325,89 @@
     return out;
   }
 
-  function hasDraftAttachments(doc, win) {
+  function findOuterComposerContainer(inputEl) {
+    if (!inputEl) return null;
+    let best = null;
+    let cur = inputEl;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth++ < 14) {
+      const tg = (cur.tagName || '').toUpperCase();
+      if (tg === 'BODY' || tg === 'MAIN') break;
+      const cls =
+        typeof cur.className === 'string'
+          ? cur.className
+          : (cur.getAttribute && cur.getAttribute('class')) || '';
+      if (
+        tg === 'INPUT-AREA-V2' ||
+        tg === 'INPUT-AREA' ||
+        tg === 'RICH-TEXTAREA' ||
+        tg === 'FORM' ||
+        /\b(?:input-area-container|input-area|text-input-field|composer|prompt-input)\b/i.test(cls)
+      ) {
+        best = cur;
+      }
+      cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+    }
+    return best;
+  }
+
+  function isInsideChatHistoryTurn(el) {
+    let cur = el;
+    let depth = 0;
+    while (cur && cur.nodeType === 1 && depth++ < 24) {
+      const tg = (cur.tagName || '').toUpperCase();
+      if (
+        tg === 'USER-QUERY' ||
+        tg === 'MODEL-RESPONSE' ||
+        tg === 'MESSAGE-CONTENT' ||
+        tg === 'DIALOG' ||
+        tg === 'MAT-DIALOG-CONTAINER'
+      ) {
+        return true;
+      }
+      const cls =
+        typeof cur.className === 'string'
+          ? cur.className
+          : (cur.getAttribute && cur.getAttribute('class')) || '';
+      if (/\b(?:user-message|human-message|model-response|message-content)\b/i.test(cls)) {
+        return true;
+      }
+      cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+    }
+    return false;
+  }
+
+  function hasDraftAttachments(doc, win, anchorInputEl) {
     const nodes = queryDeep(doc, DRAFT_ATTACHMENT_SELECTOR);
+    if (nodes.length === 0) return false;
+    const inputEl = anchorInputEl || (E && E.findPromptInput ? E.findPromptInput(doc, win) : null);
+    const composerRoot = findOuterComposerContainer(inputEl);
     for (let i = 0; i < nodes.length; i++) {
       const n = nodes[i];
       if (!n || (E && E.isIgnoredAncestor && E.isIgnoredAncestor(n))) continue;
+      if (isInsideChatHistoryTurn(n)) continue;
+      if (composerRoot && typeof composerRoot.contains === 'function' && !composerRoot.contains(n)) {
+        continue;
+      }
       if (!E || !E.isElementVisible || E.isElementVisible(n, win, doc, { relaxHiddenLayout: true })) {
         return true;
       }
     }
     return false;
+  }
+
+  function normalizeUserDraftText(rawText, mcpAppHint) {
+    const cleaned = String(rawText || '')
+      .replace(/[\u200B-\u200F\u2028-\u202F\u205F\u2060\uFEFF]/g, '')
+      .replace(/[\u00A0\u3000]/g, ' ')
+      .trim();
+    if (!cleaned) return '';
+    const appNorm = String(mcpAppHint || '').trim().replace(/^@+/, '').toLowerCase();
+    if (appNorm && cleaned.replace(/^@+/, '').trim().toLowerCase() === appNorm && cleaned.startsWith('@')) {
+      // A solo pinned @connector chip left over from an earlier turn is not an unsent user draft.
+      return '';
+    }
+    return cleaned;
   }
 
   function findMentionOption(doc, win, mcpApp) {
@@ -671,6 +793,10 @@
     }
 
     let activeTask = null; // { taskId, phase, startedAt, baselineTurnSet, baselineTurnCount, baselineFp, lastSeenFp, lastProgressAt, sawActivity, baseAllow, baseCont, lastReportedAllow, timerId, mcpApp, mentionChipSelected }
+    const settledTurns = new WeakSet();
+    let lastSettledFp = '';
+    let lastKnownMode = '';
+    let lastKnownMcpApp = '';
     let mainWorldSeq = 0;
     const bgSupportsCallback =
       typeof opts.sendToBackground !== 'function' || opts.sendToBackground.length >= 2;
@@ -862,31 +988,51 @@
       return '';
     }
 
-    function getTabStatus() {
+    function getTabStatus(mcpAppHint) {
       const url = (win && win.location && win.location.href) || '';
       const nonChat = E && E.isNonChatGeminiUrl ? E.isNonChatGeminiUrl(url) : false;
       const eng = getEngine();
+      const effectiveMcpApp = mcpAppHint || (activeTask && activeTask.mcpApp) || lastKnownMcpApp || '';
       const inputEl = !nonChat && E && E.findPromptInput ? E.findPromptInput(doc, win) : null;
-      const draftText =
+      const rawDraftText =
         activeTask && activeTask.phase === 'submitting'
           ? ''
           : inputEl && E && E.readPromptInputText
             ? E.readPromptInputText(inputEl)
             : '';
-      const hasDraft = !nonChat && !activeTask && (draftText.length > 0 || hasDraftAttachments(doc, win));
+      const draftText = normalizeUserDraftText(rawDraftText, effectiveMcpApp);
+      const hasDraft = !nonChat && !activeTask && (draftText.length > 0 || hasDraftAttachments(doc, win, inputEl));
       const stopBtn = !nonChat && E && E.findStopButton ? E.findStopButton(doc, win) : null;
       const strictStop = !nonChat && stopBtn && isStrictlyVisibleElement(stopBtn, win) ? stopBtn : null;
       const turns = !nonChat && E && E.getAssistantTurns ? E.getAssistantTurns(doc) : [];
       const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
-      const toolBusy = !nonChat ? hasActiveTurnSpinnerOrPendingApproval(latestTurn, doc, win) : false;
+      const curFp =
+        !nonChat && turns.length > 0 && E && E.computeResponseFingerprint
+          ? E.computeResponseFingerprint(turns)
+          : '';
+      const rawProgress = !nonChat ? extractLiveThinkingProgress(latestTurn, doc, win) : '';
+      const isTerminalProgress = Boolean(rawProgress && TERMINAL_PROGRESS_RE.test(rawProgress.trim()));
+      const turnAlreadySettled = Boolean(
+        !activeTask &&
+          !strictStop &&
+          latestTurn &&
+          (settledTurns.has(latestTurn) ||
+            (lastSettledFp && curFp && curFp === lastSettledFp) ||
+            isTerminalProgress ||
+            hasTurnCompletionActions(latestTurn, win))
+      );
+      const spinnerBusy = !nonChat && !turnAlreadySettled ? hasActiveTurnSpinner(latestTurn, win) : false;
+      const approvalBusy = !nonChat ? hasPendingMcpApproval(latestTurn, doc, win, eng) : false;
+      const toolBusy = Boolean(spinnerBusy || approvalBusy);
       const engBusy = Boolean(eng && eng.stallRecovery);
       const breakerTripped = Boolean(eng && eng.circuitBreaker && eng.circuitBreaker.tripped);
       const breakerReason = breakerTripped ? String((eng.circuitBreaker && eng.circuitBreaker.reason) || '') : '';
       const modeInfo = !nonChat ? findComposerModeControls(doc, win) : { activeMode: '' };
+      if (modeInfo.activeMode) lastKnownMode = modeInfo.activeMode;
       const isBusy = Boolean(activeTask || strictStop || toolBusy || engBusy);
       const liveProgress =
-        isBusy && !nonChat
-          ? extractLiveThinkingProgress(latestTurn, doc, win) || (activeTask && activeTask.lastProgressText) || ''
+        isBusy && !nonChat && !(isTerminalProgress && !activeTask)
+          ? rawProgress || (activeTask && activeTask.lastProgressText) || ''
           : '';
 
       return {
@@ -897,7 +1043,7 @@
         busy: isBusy,
         has_draft: hasDraft,
         active_task_id: activeTask ? activeTask.taskId : '',
-        detected_mode: modeInfo.activeMode || (activeTask && activeTask.detectedMode) || '',
+        detected_mode: modeInfo.activeMode || (activeTask && activeTask.detectedMode) || lastKnownMode || '',
         detected_model: getDetectedModel() || (activeTask && activeTask.detectedModel) || '',
         progress_text: liveProgress,
         breaker_tripped: breakerTripped,
@@ -946,6 +1092,21 @@
       const allowDelta = Math.max(0, getAllowCount() - task.baseAllow);
       const contDelta = Math.max(0, getContinueCount() - task.baseCont);
       const liveMode = findComposerModeControls(doc, win).activeMode;
+      if (liveMode || task.detectedMode) {
+        lastKnownMode = liveMode || task.detectedMode;
+      }
+      if (task.mcpApp) {
+        lastKnownMcpApp = task.mcpApp;
+      }
+      try {
+        const endTurns = E && E.getAssistantTurns ? E.getAssistantTurns(doc) : [];
+        if (endTurns.length > 0) {
+          settledTurns.add(endTurns[endTurns.length - 1]);
+          if (E && E.computeResponseFingerprint) {
+            lastSettledFp = E.computeResponseFingerprint(endTurns) || '';
+          }
+        }
+      } catch (_) {}
       activeTask = null;
       if (eng) eng.omniManagedTaskActive = false;
       sendBg(
@@ -1026,15 +1187,18 @@
         (E && E.findStopButton ? E.findStopButton(doc, win, null, true) : null) ||
         (E && E.findStopButton ? E.findStopButton(doc, win, null, false) : null);
       const liveStopBtn = rawStopBtn && isStrictlyVisibleElement(rawStopBtn, win) ? rawStopBtn : null;
-      const turnSpinnerOrApproval = hasActiveTurnSpinnerOrPendingApproval(latestTurn, doc, win);
+      const approvalPending = hasPendingMcpApproval(latestTurn, doc, win, eng);
+      const turnSpinner = hasActiveTurnSpinner(latestTurn, win);
+      const turnSpinnerOrApproval = Boolean(turnSpinner || approvalPending);
       const engRecovering = Boolean(eng && eng.stallRecovery);
       const turnHasFooterActions = hasNewTurn && hasTurnCompletionActions(latestTurn, win);
       const liveProgress = extractLiveThinkingProgress(latestTurn, doc, win);
+      const isTerminalProgress = Boolean(liveProgress && TERMINAL_PROGRESS_RE.test(liveProgress.trim()));
       if (liveProgress && liveProgress !== task.lastProgressText) {
         task.lastProgressText = liveProgress;
         task.sawActivity = true;
         task.lastProgressAt = now;
-        if (!task.lastProgressEmitAt || now - task.lastProgressEmitAt >= 1200) {
+        if (!isTerminalProgress && (!task.lastProgressEmitAt || now - task.lastProgressEmitAt >= 1200)) {
           task.lastProgressEmitAt = now;
           emitTaskUpdate('running', { progress_text: liveProgress });
         }
@@ -1052,7 +1216,9 @@
       let isGeneratingNow = Boolean(liveStopBtn || turnSpinnerOrApproval || engRecovering);
       if (isGeneratingNow && hasNewTurn && !engRecovering) {
         const sinceTextChanged = now - (task.lastFpChangeAt || task.submittedAt);
-        if (turnHasFooterActions && !turnSpinnerOrApproval && sinceTextChanged >= 1600) {
+        if (!liveStopBtn && !approvalPending && isTerminalProgress) {
+          isGeneratingNow = false;
+        } else if (turnHasFooterActions && !approvalPending && !liveStopBtn && sinceTextChanged >= 1600) {
           isGeneratingNow = false;
         } else if (!liveStopBtn && sinceTextChanged >= 5500) {
           isGeneratingNow = false;
@@ -1342,6 +1508,9 @@
       // mode/model/thinking, typed @mcp_app + prompt, clicked ↑ Send, and confirmed submission!
       if (params && params.already_submitted_in_main_world) {
         const engFast = getEngine();
+        lastSettledFp = '';
+        if (params.mcp_app) lastKnownMcpApp = String(params.mcp_app).trim().replace(/^@+/, '');
+        if (params.detected_mode) lastKnownMode = String(params.detected_mode);
         if (engFast) {
           engFast.omniManagedTaskActive = true;
           engFast.taskContinueCount = 0;
@@ -1394,7 +1563,9 @@
         };
       }
 
-      const preStatus = getTabStatus();
+      const reqMcpApp = String((params && params.mcp_app) || lastKnownMcpApp || '').trim().replace(/^@+/, '');
+      if (reqMcpApp) lastKnownMcpApp = reqMcpApp;
+      const preStatus = getTabStatus(reqMcpApp);
       if (preStatus.non_chat) {
         return { accepted: false, error: '当前标签页不是 Gemini 对话页' };
       }
@@ -1417,12 +1588,14 @@
       }
 
       // Double-check draft after composer hydration
-      const liveDraft = E && E.readPromptInputText ? E.readPromptInputText(inputEl) : '';
-      if (liveDraft.length > 0 || hasDraftAttachments(doc, win)) {
+      const rawLiveDraft = E && E.readPromptInputText ? E.readPromptInputText(inputEl) : '';
+      const liveDraft = normalizeUserDraftText(rawLiveDraft, reqMcpApp);
+      if (liveDraft.length > 0 || hasDraftAttachments(doc, win, inputEl)) {
         return { accepted: false, error: '当前标签页含有用户未发送草稿，已跳过以保护草稿' };
       }
 
       const eng = getEngine();
+      lastSettledFp = '';
       const taskIsActive = () => Boolean(activeTask && activeTask.taskId === taskId);
       // Reset task continue counter & clear soft breaker if any before starting fresh Agent task
       if (eng) {
@@ -1485,14 +1658,32 @@
         if (execSpec.mode) {
           const modeRes = await switchComposerMode(execSpec.mode);
           if (!modeRes || !modeRes.ok) {
-            abandonActiveTask();
-            return {
-              accepted: false,
-              error: `未能确认 Gemini 已切换到 ${execSpec.mode.toUpperCase()} 模式${modeRes && modeRes.reason ? `（${modeRes.reason}）` : ''}`
-            };
-          }
-          if (eng && typeof eng.addLog === 'function' && !modeRes.skipped && !modeRes.alreadySelected) {
+            const existingThreadHasTurns =
+              baselineTurns.length > 0 || queryDeep(doc, USER_TURN_SELECTOR).length > 0;
+            const reusingThread = Boolean(params.conversation_url || Number(params.tab_id) > 0 || params.reusing_existing_tab);
+            const inferredTaskMarkers = queryDeep(doc, 'spark-thinking-steps, .remy-plan-pill').length > 0;
+            const knownMode = String(lastKnownMode || (inferredTaskMarkers ? 'task' : '')).toLowerCase();
+            const canReuseLockedThreadMode =
+              modeRes &&
+              modeRes.reason === 'mode_controls_not_found' &&
+              existingThreadHasTurns &&
+              reusingThread &&
+              (!knownMode || knownMode === execSpec.mode);
+            if (!canReuseLockedThreadMode) {
+              abandonActiveTask();
+              return {
+                accepted: false,
+                error:
+                  knownMode && knownMode !== execSpec.mode
+                    ? `当前已有会话锁定为 ${knownMode.toUpperCase()} 模式，无法在中途切换为 ${execSpec.mode.toUpperCase()} 模式（请传 new_tab=true）`
+                    : `未能确认 Gemini 已切换到 ${execSpec.mode.toUpperCase()} 模式${modeRes && modeRes.reason ? `（${modeRes.reason}）` : ''}`
+              };
+            }
+          } else if (eng && typeof eng.addLog === 'function' && !modeRes.skipped && !modeRes.alreadySelected) {
             eng.addLog(`[Omni] 切换模式 -> ${execSpec.mode.toUpperCase()}`);
+          }
+          if (modeRes && modeRes.ok) {
+            lastKnownMode = execSpec.mode;
           }
         }
         if (!taskIsActive()) return { accepted: false, error: '任务在模式切换期间已取消' };
@@ -1662,12 +1853,15 @@
     function handleMessage(msg, _sender, sendResponse) {
       if (!msg || typeof msg !== 'object') return false;
       if (msg.type === 'GMAH_OMNI_TAB_PROBE') {
+        if (msg.default_mcp_app) {
+          lastKnownMcpApp = String(msg.default_mcp_app).trim().replace(/^@+/, '');
+        }
         if (activeTask && activeTask.phase === 'watching') {
           try {
             checkActiveTaskProgress();
           } catch (_) {}
         }
-        sendResponse({ ok: true, status: getTabStatus() });
+        sendResponse({ ok: true, status: getTabStatus(lastKnownMcpApp) });
         return false;
       }
       if (msg.type === 'GMAH_OMNI_DISPATCH') {

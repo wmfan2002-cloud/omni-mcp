@@ -7,12 +7,14 @@
 
   const STORAGE_KEY = (D && D.STORAGE_KEY) || 'gmah_settings_v1';
   const PAIRING_STORAGE_KEY = 'gmah_omni_pairing_v1';
-  const EXTENSION_VERSION = '2.3.10';
+  const EXTENSION_VERSION = '2.3.11';
   const WS_HEARTBEAT_MS = 18000;
   const ACTIVE_TASK_WATCHDOG_MS = 1400;
   const DISPATCH_STAGGER_MS = 650;
   const NEW_TAB_READY_TIMEOUT_MS = 22000;
   const PAIR_SESSION_TTL_MS = 10 * 60 * 1000;
+  const TERMINAL_PROGRESS_RE =
+    /^(?:complete|completed|done|finished|all\s+done|task\s+complete(?:d)?|已完成|完成|任务已完成|任務已完成)$/i;
 
   /**
    * Self-contained MAIN-world shim injected into background Gemini tabs executing active tasks.
@@ -428,6 +430,42 @@
       return 0;
     }
 
+    function isInsideComposer(el) {
+      let cur = el;
+      let depth = 0;
+      while (cur && cur.nodeType === 1 && depth++ < 16) {
+        const tg = (cur.tagName || '').toUpperCase();
+        if (tg === 'RICH-TEXTAREA' || tg === 'INPUT-AREA-V2' || tg === 'INPUT-AREA') return true;
+        if (/\b(?:input-area-container|input-area|text-input-field|prompt-input|composer)\b/i.test(getCls(cur))) {
+          return true;
+        }
+        cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+      }
+      return false;
+    }
+
+    function findComposerContainer(ed) {
+      if (!ed) return null;
+      let best = null;
+      let cur = ed;
+      let depth = 0;
+      while (cur && cur.nodeType === 1 && depth++ < 16) {
+        const tg = (cur.tagName || '').toUpperCase();
+        if (tg === 'BODY' || tg === 'MAIN') break;
+        if (
+          tg === 'INPUT-AREA-V2' ||
+          tg === 'INPUT-AREA' ||
+          tg === 'RICH-TEXTAREA' ||
+          tg === 'FORM' ||
+          /\b(?:input-area-container|input-area|text-input-field|prompt-input|composer)\b/i.test(getCls(cur))
+        ) {
+          best = cur;
+        }
+        cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host) || null;
+      }
+      return best;
+    }
+
     function findEditor() {
       const all = walkDeep(d.body || d);
       const sels = [
@@ -435,14 +473,21 @@
         (n) => n.getAttribute && n.getAttribute('contenteditable') === 'true' && (n.getAttribute('role') === 'textbox' || hasTagAncestor(n, 'RICH-TEXTAREA')),
         (n) => (n.tagName || '').toUpperCase() === 'TEXTAREA'
       ];
+      const disallowRe =
+        /^(?:NAV|ASIDE|HEADER|USER-QUERY|MODEL-RESPONSE|MESSAGE-CONTENT|PRE|CODE|DIALOG|MAT-DIALOG-CONTAINER)$/;
       for (let s = 0; s < sels.length; s++) {
+        let fallback = null;
         for (let i = 0; i < all.length; i++) {
           const n = all[i];
           if (!sels[s](n)) continue;
-          if (hasDisallowedAncestor(n, /^(?:NAV|ASIDE|HEADER|DIALOG|MAT-DIALOG-CONTAINER)$/)) continue;
+          if (hasDisallowedAncestor(n, disallowRe)) continue;
+          if (/\b(?:user-message|human-message|model-response)\b/i.test(getCls(n))) continue;
           if (n.readOnly === true || (n.getAttribute && n.getAttribute('aria-readonly') === 'true')) continue;
-          if (isVis(n, false)) return n;
+          if (!isVis(n, false)) continue;
+          if (isInsideComposer(n)) return n;
+          if (!fallback) fallback = n;
         }
+        if (fallback) return fallback;
       }
       return null;
     }
@@ -460,11 +505,70 @@
     function readEditor(el) {
       if (!el) return '';
       const tg = (el.tagName || '').toUpperCase();
-      let raw = tg === 'TEXTAREA' || tg === 'INPUT' ? String(el.value || '') : String(el.innerText || el.textContent || '');
-      if (!raw && tg !== 'TEXTAREA' && tg !== 'INPUT' && Array.isArray(el.children) && el.children.length > 0) {
-        raw = el.children.map((c) => String((c && (c.innerText || c.textContent)) || '')).join('\n');
+      if (tg === 'TEXTAREA' || tg === 'INPUT') {
+        return String(el.value || '')
+          .replace(/[\u200B-\u200F\u2028-\u202F\u205F\u2060\uFEFF]/g, '')
+          .replace(/[\u00A0\u3000]/g, ' ')
+          .trim();
       }
-      return raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+      const isBlank = /\bql-blank\b/i.test(getCls(el));
+      let raw = '';
+      if (el.childNodes && el.childNodes.length > 0) {
+        const parts = [];
+        const walk = (node) => {
+          if (!node) return;
+          if (node.nodeType === 3) {
+            parts.push(node.nodeValue || '');
+            return;
+          }
+          if (node.nodeType !== 1) return;
+          if (node.hidden === true || isIconNode(node)) return;
+          const nCls = getCls(node);
+          if (HIDDEN_CLASS_RE.test(nCls) || /\b(?:placeholder|ql-clipboard)\b/i.test(nCls)) return;
+          if (node.getAttribute) {
+            if (node.getAttribute('aria-hidden') === 'true') return;
+            if (isBlank && node.getAttribute('data-placeholder') !== null) return;
+          }
+          if ((node.tagName || '').toUpperCase() === 'BR') {
+            parts.push('\n');
+            return;
+          }
+          if (node.childNodes && node.childNodes.length > 0) {
+            for (let i = 0; i < node.childNodes.length; i++) walk(node.childNodes[i]);
+          } else {
+            parts.push(String(node.innerText || node.textContent || ''));
+          }
+        };
+        walk(el);
+        raw = parts.join('');
+      } else {
+        raw = String(el.innerText || el.textContent || '');
+        if (!raw && Array.isArray(el.children) && el.children.length > 0) {
+          raw = el.children
+            .filter((c) => c && !isIconNode(c) && !HIDDEN_CLASS_RE.test(getCls(c)))
+            .map((c) => String((c && (c.innerText || c.textContent)) || ''))
+            .join('\n');
+        }
+      }
+      const cleaned = raw
+        .replace(/[\u200B-\u200F\u2028-\u202F\u205F\u2060\uFEFF]/g, '')
+        .replace(/[\u00A0\u3000]/g, ' ')
+        .trim();
+      if (isBlank) {
+        const ph = String((el.getAttribute && el.getAttribute('data-placeholder')) || '').trim();
+        if (!cleaned || (ph && cleaned === ph)) return '';
+      }
+      return cleaned;
+    }
+
+    function readUserDraft(el, mcpAppHint) {
+      const txt = readEditor(el);
+      if (!txt) return '';
+      const appNorm = String(mcpAppHint || '').trim().replace(/^@+/, '').toLowerCase();
+      if (appNorm && txt.startsWith('@') && txt.replace(/^@+/, '').trim().toLowerCase() === appNorm) {
+        return '';
+      }
+      return txt;
     }
 
     function findModelSwitcher() {
@@ -1018,14 +1122,32 @@
       const ed = findEditor();
       if (!ed) return { handled: true, ok: false, pendingComposer: true };
       const all = walkDeep(d.body || d);
+      const composerRoot = findComposerContainer(ed);
+      const attachDisallowRe =
+        /^(?:NAV|ASIDE|HEADER|USER-QUERY|MODEL-RESPONSE|MESSAGE-CONTENT|PRE|CODE|DIALOG|MAT-DIALOG-CONTAINER)$/;
       const hasAttach = all.some(
-        (n) => /\b(?:file-preview|xap-filed-upload-preview|attachment-preview)\b/i.test(getCls(n)) && isVis(n, true)
+        (n) => {
+          if (!/\b(?:file-preview|xap-filed-upload-preview|attachment-preview)\b/i.test(getCls(n))) return false;
+          if (!isVis(n, true)) return false;
+          if (hasDisallowedAncestor(n, attachDisallowRe)) return false;
+          if (composerRoot && typeof composerRoot.contains === 'function' && !composerRoot.contains(n)) {
+            return false;
+          }
+          return true;
+        }
       );
-      const draft = readEditor(ed);
+      const draft = readUserDraft(ed, args.mcpApp || '');
       const userTurns = all.filter((n) => /^(?:USER-QUERY)$/.test((n.tagName || '').toUpperCase()) || /\b(?:user-message|human-message)\b/i.test(getCls(n))).length;
       const asstTurns = all.filter((n) => /^(?:MODEL-RESPONSE)$/.test((n.tagName || '').toUpperCase()) || /\bmodel-response\b/i.test(getCls(n))).length;
       const sw = findModelSwitcher();
       const md = findModeControls();
+      const hasTaskMarkers =
+        (userTurns > 0 || asstTurns > 0) &&
+        all.some(
+          (n) =>
+            (n.tagName || '').toUpperCase() === 'SPARK-THINKING-STEPS' ||
+            /\bremy-plan-pill\b/i.test(getCls(n))
+        );
       return {
         handled: true,
         ok: true,
@@ -1035,6 +1157,7 @@
         asstTurns,
         currentModel: (sw && sw.label) || '',
         currentMode: md.activeMode || '',
+        inferredThreadMode: md.activeMode || (hasTaskMarkers ? 'task' : ''),
         hasModeControls: Boolean(md.chatEl && md.taskEl)
       };
     }
@@ -1952,16 +2075,24 @@
 
     async function probeSingleTab(tab) {
       if (!tab || typeof tab.id !== 'number' || !isGeminiChatTabUrl(tab.url)) return null;
-      let resp = await sendTabMessage(tab.id, { type: 'GMAH_OMNI_TAB_PROBE' }, 1800);
+      const probeMsg = {
+        type: 'GMAH_OMNI_TAB_PROBE',
+        default_mcp_app: settings.omniDefaultMcpApp || ''
+      };
+      let resp = await sendTabMessage(tab.id, probeMsg, 1800);
       if ((!resp || !resp.ok) && tab.status === 'complete' && !tab.discarded) {
         const injected = await injectScriptsIfNeeded(tab.id);
         if (injected) {
-          resp = await sendTabMessage(tab.id, { type: 'GMAH_OMNI_TAB_PROBE' }, 1800);
+          resp = await sendTabMessage(tab.id, probeMsg, 1800);
         }
       }
       const st = (resp && resp.status) || {};
       if (st.non_chat) return null;
       const isReserved = reservedTabs.has(tab.id);
+      const rawProgress = String(st.progress_text || '').trim();
+      const isTerminalProgress = Boolean(rawProgress && TERMINAL_PROGRESS_RE.test(rawProgress));
+      const rawBusy = Boolean(st.busy) && !(isTerminalProgress && !st.active_task_id);
+      const prevCached = tabCache.get(tab.id);
       const info = {
         tab_id: tab.id,
         window_id: typeof tab.windowId === 'number' ? tab.windowId : 0,
@@ -1969,12 +2100,12 @@
         url: String(st.url || tab.url || ''),
         title: String(st.title || tab.title || 'Gemini'),
         active: Boolean(tab.active),
-        busy: Boolean(st.busy || isReserved),
+        busy: Boolean(rawBusy || isReserved),
         has_draft: Boolean(st.has_draft),
         active_task_id: String(st.active_task_id || ''),
-        detected_mode: String(st.detected_mode || ''),
+        detected_mode: String(st.detected_mode || (prevCached && prevCached.detected_mode) || ''),
         detected_model: String(st.detected_model || ''),
-        progress_text: String(st.progress_text || ''),
+        progress_text: isTerminalProgress && !st.active_task_id ? '' : rawProgress,
         breaker_tripped: Boolean(st.breaker_tripped),
         breaker_reason: String(st.breaker_reason || '')
       };
@@ -2186,6 +2317,9 @@
     async function orchestrateMainWorldDispatch(tabId, dispatchPayload, execSpec, isColdNewTab) {
       const isCancelled = () => cancelledPendingTasks.has(String(dispatchPayload.task_id || '').trim());
       const cancelledResult = () => ({ accepted: false, error: '任务在提交过程中已取消' });
+      const hintMcpApp = String(dispatchPayload.mcp_app || settings.omniDefaultMcpApp || '')
+        .trim()
+        .replace(/^@+/, '');
       async function closeMenusAndSettle() {
         await execMainWorldStep(tabId, 'close_menus', { keepDiffRef: true });
         await waitMs(170);
@@ -2194,7 +2328,7 @@
 
       let prep = null;
       for (let i = 0; i < 25; i++) {
-        prep = await execMainWorldStep(tabId, 'prepare', {});
+        prep = await execMainWorldStep(tabId, 'prepare', { mcpApp: hintMcpApp });
         if (!prep) return null; // scripting stub in mock tests -> fallback to bridge_content
         if (prep.ok) break;
         await waitMs(140);
@@ -2221,27 +2355,45 @@
         for (let h = 0; h < maxHydrateTicks && needsHydration(); h++) {
           if (isCancelled()) return cancelledResult();
           await waitMs(200);
-          const nextPrep = await execMainWorldStep(tabId, 'prepare', { skipCloseMenus: true });
+          const nextPrep = await execMainWorldStep(tabId, 'prepare', { skipCloseMenus: true, mcpApp: hintMcpApp });
           if (nextPrep && nextPrep.ok) prep = nextPrep;
         }
       }
       if (isCancelled()) return cancelledResult();
 
       const trace = [];
+      let resolvedThreadMode = prep.currentMode || prep.inferredThreadMode || '';
 
       // 1. Switch Mode (Chat / Task)
       if (execSpec.mode) {
         const m1 = await execMainWorldStep(tabId, 'switch_mode', { mode: execSpec.mode, retryAlt: false });
         if (!m1) return null; // MAIN-world scripting unavailable; content-script fallback performs a verified switch.
         if (!m1.ok) {
-          return {
-            accepted: false,
-            error: m1.reason === 'mode_controls_not_found'
-              ? `未找到 Gemini 的 Chat/Task 模式控件，无法按要求切换到 ${execSpec.mode.toUpperCase()} 模式`
-              : `Gemini 模式切换失败：${m1.reason || '无法确认目标模式'}`
-          };
-        }
-        if (m1 && m1.already) {
+          const existingConvHasTurns = Boolean((prep.userTurns || 0) > 0 || (prep.asstTurns || 0) > 0);
+          const cachedTab = tabCache.get(tabId);
+          const knownMode = String(
+            prep.currentMode || prep.inferredThreadMode || (cachedTab && cachedTab.detected_mode) || ''
+          ).toLowerCase();
+          const canReuseExistingThread =
+            m1.reason === 'mode_controls_not_found' &&
+            existingConvHasTurns &&
+            Boolean(dispatchPayload.reusing_existing_tab) &&
+            (!knownMode || knownMode === execSpec.mode);
+          if (!canReuseExistingThread) {
+            return {
+              accepted: false,
+              error:
+                m1.reason === 'mode_controls_not_found' && existingConvHasTurns && knownMode && knownMode !== execSpec.mode
+                  ? `当前已有会话锁定为 ${knownMode.toUpperCase()} 模式，无法在中途切换为 ${execSpec.mode.toUpperCase()} 模式（如需切换模式请传 new_tab=true）`
+                  : m1.reason === 'mode_controls_not_found'
+                    ? `未找到 Gemini 的 Chat/Task 模式控件，无法按要求切换到 ${execSpec.mode.toUpperCase()} 模式`
+                    : `Gemini 模式切换失败：${m1.reason || '无法确认目标模式'}`
+            };
+          }
+          resolvedThreadMode = knownMode || execSpec.mode;
+          trace.push(`模式=${resolvedThreadMode}(沿用当前会话)`);
+        } else if (m1 && m1.already) {
+          resolvedThreadMode = execSpec.mode;
           trace.push(`模式=${execSpec.mode}(已就绪)`);
         } else if (m1 && m1.clicked) {
           const waitForRequestedMode = async () => {
@@ -2266,6 +2418,7 @@
               error: `Gemini 未确认切换到 ${execSpec.mode.toUpperCase()} 模式；当前检测为 ${mv && mv.activeMode ? mv.activeMode.toUpperCase() : '未知'}`
             };
           }
+          resolvedThreadMode = mv.activeMode;
           trace.push(`模式=${m1.before || '?'}->${mv.activeMode}`);
         } else {
           return {
@@ -2380,7 +2533,8 @@
       // right before writing @MCP mention + prompt and clicking the Send button DOM, then immediately restore.
       return await withTransientTabActivation(tabId, async ({ transientlyActivated }) => {
         if (isCancelled()) return cancelledResult();
-        const preSendSnap = (await execMainWorldStep(tabId, 'prepare', { skipCloseMenus: true })) || prep;
+        const preSendSnap =
+          (await execMainWorldStep(tabId, 'prepare', { skipCloseMenus: true, mcpApp: hintMcpApp })) || prep;
         let mentionSelected = false;
         let wroteLen = 0;
 
@@ -2532,7 +2686,7 @@
           mentionChipSelected: mentionSelected,
           baselineTurnCount: preSendSnap.asstTurns || 0,
           conversationUrl: finalUrl,
-          detectedMode: preSendSnap.currentMode || execSpec.mode || '',
+          detectedMode: preSendSnap.currentMode || resolvedThreadMode || execSpec.mode || '',
           detectedModel: preSendSnap.currentModel || '',
           uiTrace: trace.join(' · ')
         };
@@ -2846,13 +3000,26 @@
         };
       }
 
+      const requestedTabId = Number(params.tab_id) || 0;
+      const wantConvUrl = normalizeContinuationUrl(params.conversation_url);
+      const wantSlug = extractConvSlug(wantConvUrl);
+      const explicitModeRequested = Boolean(params && typeof params.mode === 'string' && params.mode.trim());
+      const reusingStartedConversation = Boolean(
+        wantConvUrl ||
+          (requestedTabId > 0 &&
+            tabs.some(
+              (t) => t.tab_id === requestedTabId && t.conversation_id && t.conversation_id !== 'landing'
+            ))
+      );
+      const effectiveFallbackMode = reusingStartedConversation && !explicitModeRequested ? '' : settings.omniDefaultMode;
+
       const execSpec =
         D && typeof D.parseDispatchExecutionSpec === 'function'
           ? D.parseDispatchExecutionSpec({
               mode: params.mode,
               model: params.model,
               thinking_level: params.thinking_level,
-              fallbackMode: settings.omniDefaultMode,
+              fallbackMode: effectiveFallbackMode,
               fallbackModel: settings.omniDefaultModel,
               fallbackThinkingLevel: settings.omniDefaultThinkingLevel
             })
@@ -2864,9 +3031,6 @@
 
       let targetTabId = 0;
       let createdColdTab = false;
-      const requestedTabId = Number(params.tab_id) || 0;
-      const wantConvUrl = normalizeContinuationUrl(params.conversation_url);
-      const wantSlug = extractConvSlug(wantConvUrl);
       const tabMatchesContinuation = (t) => {
         if (!t || !wantSlug) return false;
         const tabSlug = extractConvSlug(t.url) || String(t.conversation_id || '').replace(/^chat:/i, '');
@@ -2985,14 +3149,21 @@
         lastDispatchAt = nowFn();
         wakeHiddenTaskTab(targetTabId);
 
+        const isReusingTab = Boolean(
+          normalizeContinuationUrl(params && params.conversation_url) || (Number(params && params.tab_id) || 0) > 0
+        );
         const dispatchPayload = Object.assign({}, params, {
           mcp_app:
             typeof params.mcp_app === 'string' && params.mcp_app.trim()
               ? params.mcp_app.trim().replace(/^@+/, '')
               : settings.omniDefaultMcpApp || '',
-          default_mode: settings.omniDefaultMode || '',
+          default_mode:
+            isReusingTab && !(typeof params.mode === 'string' && params.mode.trim())
+              ? ''
+              : settings.omniDefaultMode || '',
           default_model: settings.omniDefaultModel || '',
-          default_thinking_level: settings.omniDefaultThinkingLevel || ''
+          default_thinking_level: settings.omniDefaultThinkingLevel || '',
+          reusing_existing_tab: isReusingTab
         });
 
         const mwOutcome = await orchestrateMainWorldDispatch(targetTabId, dispatchPayload, execSpec, createdColdTab);
@@ -3376,6 +3547,17 @@
         if (terminal) {
           taskToTab.delete(msg.task_id);
           cancelledPendingTasks.delete(msg.task_id);
+          if (typeof tabId === 'number') {
+            reservedTabs.delete(tabId);
+            const cached = tabCache.get(tabId);
+            if (cached) {
+              cached.busy = false;
+              cached.active_task_id = '';
+              cached.progress_text = '';
+              if (msg.detected_mode) cached.detected_mode = String(msg.detected_mode);
+              if (msg.detected_model) cached.detected_model = String(msg.detected_model);
+            }
+          }
           if (taskToTab.size === 0) stopActiveTaskWatchdog();
         }
         const wireMsg = {

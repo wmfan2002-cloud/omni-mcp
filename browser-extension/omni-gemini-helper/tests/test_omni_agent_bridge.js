@@ -2390,6 +2390,336 @@ function runTests(test) {
     assert.strictEqual(curActive, 101, 'must restore foreground tab 101 after submission');
     bridgeB.destroy();
   });
+
+  test('v2.3.11: tab_id reuse on completed Neon/Task thread ignores history inputs/file-previews, ql-blank placeholders & pinned @chip, and inherits locked thread mode', async () => {
+    const body = makeSimpleElement('BODY', {});
+
+    // 1. Historical <user-query> with inline edit textarea + attachment preview (must NOT be mistaken for composer draft!)
+    const prevUserTurn = makeSimpleElement('USER-QUERY', {});
+    const historyEditTa = makeSimpleElement('TEXTAREA', { value: '上一轮已发送的提示词' });
+    historyEditTa.value = '上一轮已发送的提示词';
+    const historyUserAttach = makeSimpleElement('DIV', { className: 'file-preview' });
+    prevUserTurn.appendChild(historyEditTa);
+    prevUserTurn.appendChild(historyUserAttach);
+
+    // 2. Historical <model-response> with <spark-thinking-steps> + generated .attachment-preview card
+    const prevModelTurn = makeSimpleElement('MODEL-RESPONSE', {
+      innerText: '上一轮 Neon 回复结果',
+      textContent: '上一轮 Neon 回复结果'
+    });
+    prevModelTurn.appendChild(makeSimpleElement('SPARK-THINKING-STEPS', { innerText: 'Complete', textContent: 'Complete' }));
+    prevModelTurn.appendChild(makeSimpleElement('DIV', { className: 'attachment-preview' }));
+
+    // 3. Bottom composer (<input-area-v2> -> <rich-textarea> -> .ql-editor.ql-blank) with residual hidden/placeholder nodes & NBSP
+    const inputArea = makeSimpleElement('INPUT-AREA-V2', { className: 'input-area-container' });
+    const richTa = makeSimpleElement('RICH-TEXTAREA', { className: 'text-input-field composer' });
+    const composerEd = makeSimpleElement('DIV', {
+      className: 'ql-editor ql-blank textarea new-input-ui',
+      attrs: { contenteditable: 'true', role: 'textbox', 'data-placeholder': 'Ask Gemini' }
+    });
+    const hiddenSr = makeSimpleElement('SPAN', {
+      className: 'cdk-visually-hidden',
+      innerText: 'Ask Gemini',
+      textContent: 'Ask Gemini'
+    });
+    const phNode = makeSimpleElement('SPAN', {
+      className: 'placeholder',
+      attrs: { 'data-placeholder': 'Ask Gemini' },
+      innerText: 'Ask Gemini',
+      textContent: 'Ask Gemini'
+    });
+    const blankP = makeSimpleElement('P', { innerText: '\u00A0\u200B', textContent: '\u00A0\u200B' });
+    composerEd.childNodes = [hiddenSr, phNode, blankP];
+    composerEd.appendChild(hiddenSr);
+    composerEd.appendChild(phNode);
+    composerEd.appendChild(blankP);
+
+    const modelBtn = makeSimpleElement('BUTTON', {
+      className: 'gds-mode-switch-button',
+      innerText: '4 Neon',
+      textContent: '4 Neon'
+    });
+    modelBtn.appendChild(makeSimpleElement('SPAN', { innerText: '4 Neon', textContent: '4 Neon' }));
+
+    let sentReusePrompt = '';
+    let userTurnCount = 1;
+    const sendBtn = makeSimpleElement('BUTTON', {
+      className: 'send-button',
+      attrs: { 'aria-label': 'Send message' },
+      onclick() {
+        const txt = String(composerEd.innerText || composerEd.textContent || '').trim();
+        if (!txt) return;
+        sentReusePrompt = txt;
+        userTurnCount += 1;
+        const newTurn = makeSimpleElement('USER-QUERY', { innerText: txt, textContent: txt });
+        body.appendChild(newTurn);
+        composerEd.textContent = '';
+        composerEd.innerText = '';
+        composerEd.childNodes = [];
+      }
+    });
+
+    richTa.appendChild(composerEd);
+    inputArea.appendChild(richTa);
+    inputArea.appendChild(modelBtn);
+    inputArea.appendChild(sendBtn);
+    body.appendChild(prevUserTurn);
+    body.appendChild(prevModelTurn);
+    body.appendChild(inputArea);
+
+    const doc = {
+      hidden: false,
+      hasFocus: () => true,
+      body,
+      activeElement: composerEd,
+      createElement: (tg) => makeSimpleElement(tg, {}),
+      createTextNode: (t) => ({ nodeType: 3, nodeValue: t, textContent: t }),
+      createRange: () => ({ selectNodeContents() {}, collapse() {}, setStart() {} }),
+      execCommand(cmd, _ui, val) {
+        if (cmd === 'insertText') {
+          composerEd.classList.remove('ql-blank');
+          composerEd.childNodes = [{ nodeType: 3, nodeValue: val, textContent: val }];
+          composerEd.textContent = val;
+          composerEd.innerText = val;
+          return true;
+        }
+        return false;
+      }
+    };
+    const win = {
+      location: { href: 'https://gemini.google.com/app/neon_done_90', hostname: 'gemini.google.com' },
+      KeyboardEvent: function (type, init) { return Object.assign({ type }, init || {}); },
+      getSelection: () => ({ removeAllRanges() {}, addRange() {} }),
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1', backgroundColor: 'transparent' })
+    };
+
+    const prepCheck = mainWorldDispatchStep('prepare', { mcpApp: 'omni-mcp' }, doc, win);
+    assert.strictEqual(prepCheck.ok, true);
+    assert.strictEqual(prepCheck.hasDraft, false, 'completed Task/Neon tab must NOT false-trigger hasDraft on history previews or ql-blank placeholders');
+    assert.strictEqual(prepCheck.inferredThreadMode, 'task', 'must infer task mode from existing <spark-thinking-steps>');
+
+    // Also verify a solo pinned @omni-mcp chip in composer does not trigger hasDraft, while real user draft still does!
+    composerEd.classList.remove('ql-blank');
+    composerEd.childNodes = [{ nodeType: 3, nodeValue: '@omni-mcp ', textContent: '@omni-mcp ' }];
+    assert.strictEqual(
+      mainWorldDispatchStep('prepare', { mcpApp: 'omni-mcp' }, doc, win).hasDraft,
+      false,
+      'solo pinned @omni-mcp chip from previous turn must not block reuse'
+    );
+    composerEd.childNodes = [{ nodeType: 3, nodeValue: '用户手写一半的真实草稿', textContent: '用户手写一半的真实草稿' }];
+    assert.strictEqual(
+      mainWorldDispatchStep('prepare', { mcpApp: 'omni-mcp' }, doc, win).hasDraft,
+      true,
+      'real user text in composer MUST still trigger Web2Term draft guard'
+    );
+    // Reset to empty ql-blank for full E2E tab_id reuse dispatch (note: no Chat/Task mode pills on /app/neon_done_90!)
+    composerEd.classList.add('ql-blank');
+    composerEd.childNodes = [hiddenSr, phNode, blankP];
+
+    const neonTab = {
+      id: 538590,
+      windowId: 1,
+      url: 'https://gemini.google.com/app/neon_done_90',
+      title: 'Neon Worker',
+      active: true,
+      status: 'complete'
+    };
+    let traceOut = '';
+    const mockChrome = {
+      runtime: { lastError: null },
+      storage: {
+        local: {
+          get(_k, cb) { cb({ [D.STORAGE_KEY]: D.mergeSettings({ omniBridgeEnabled: true, omniToken: 'tok_v2311', omniDefaultMode: 'task' }) }); },
+          set(_p, cb) { if (cb) cb(); }
+        }
+      },
+      scripting: {
+        insertCSS(_o, cb) { if (cb) cb(); },
+        executeScript(opts, cb) {
+          if (opts && opts.world === 'MAIN' && Array.isArray(opts.args)) {
+            const res = mainWorldDispatchStep(opts.args[0], opts.args[1], doc, win);
+            if (cb) cb([{ result: res }]);
+            return Promise.resolve([{ result: res }]);
+          }
+          if (cb) cb([{ result: { ok: true } }]);
+          return Promise.resolve([{ result: { ok: true } }]);
+        }
+      },
+      tabs: {
+        query(_q, cb) { cb([neonTab]); },
+        get(_id, cb) { cb(neonTab); },
+        update(_id, _p, cb) { if (cb) cb(neonTab); },
+        sendMessage(_id, msg, cb) {
+          if (msg.type === 'GMAH_OMNI_TAB_PROBE') {
+            cb({
+              ok: true,
+              status: {
+                url: win.location.href,
+                conversation_id: 'chat:neon_done_90',
+                busy: false,
+                has_draft: false,
+                detected_mode: 'task',
+                detected_model: '4 Neon'
+              }
+            });
+            return;
+          }
+          if (msg.type === 'GMAH_OMNI_DISPATCH') {
+            traceOut = (msg.params && msg.params.ui_trace) || '';
+            cb({ accepted: true, state: 'running', conversation_id: 'chat:neon_done_90', conversation_url: win.location.href });
+            return;
+          }
+          cb({ ok: true });
+        }
+      }
+    };
+    const bg = createOmniBgBridge({
+      chromeApi: mockChrome,
+      timers: {
+        setTimeout: (fn) => setTimeout(fn, 0),
+        clearTimeout: (id) => clearTimeout(id),
+        setInterval: (fn, ms) => setInterval(fn, ms),
+        clearInterval: (id) => clearInterval(id)
+      },
+      staggerMs: 0
+    });
+    const reuseOut = await bg.allocateAndDispatch({
+      task_id: 'gwt_reuse_neon',
+      tab_id: 538590,
+      mode: 'task',
+      model: 'Neon',
+      use_mention: false,
+      prompt: '复用空闲 Neon 页执行第二轮任务'
+    });
+    assert.strictEqual(reuseOut.accepted, true, `tab_id reuse failed: ${JSON.stringify(reuseOut)}`);
+    assert.strictEqual(sentReusePrompt, '复用空闲 Neon 页执行第二轮任务');
+    assert.strictEqual(userTurnCount, 2);
+    assert.ok(traceOut.includes('沿用当前会话'), `expected locked thread mode reuse trace, got: ${traceOut}`);
+    bg.destroy();
+  });
+
+  test('v2.3.11: completed Task turn with [进度:Complete] and residual progressbar releases busy=false immediately so continue_task_id succeeds', async () => {
+    const completedTurn = makeSimpleElement('MODEL-RESPONSE', {
+      innerText: '解答完毕\n【任务完成】',
+      textContent: '解答完毕\n【任务完成】'
+    });
+    const sparkDone = makeSimpleElement('SPARK-THINKING-STEPS', {
+      innerText: 'Thinking\nComplete',
+      textContent: 'Thinking\nComplete'
+    });
+    const finishedBar = makeSimpleElement('DIV', {
+      attrs: { role: 'progressbar', 'aria-valuenow': '100', 'aria-valuemax': '100' }
+    });
+    const lingeringIndeterminateBar = makeSimpleElement('MAT-PROGRESS-BAR', {});
+    const copyBtn = makeSimpleElement('BUTTON', {
+      attrs: { 'aria-label': 'Copy response' }
+    });
+    completedTurn.appendChild(sparkDone);
+    completedTurn.appendChild(finishedBar);
+    completedTurn.appendChild(lingeringIndeterminateBar);
+    completedTurn.appendChild(copyBtn);
+    completedTurn.querySelectorAll = (sel) => {
+      const s = String(sel);
+      const hits = [];
+      if (s.includes('spark-thinking-steps')) hits.push(sparkDone);
+      if (s.includes('progressbar') || s.includes('mat-progress-bar')) {
+        hits.push(finishedBar, lingeringIndeterminateBar);
+      }
+      if (s.includes('Copy')) hits.push(copyBtn);
+      return hits;
+    };
+
+    const composerEd = makeSimpleElement('DIV', {
+      className: 'ql-editor ql-blank',
+      attrs: { contenteditable: 'true', role: 'textbox' }
+    });
+    const doc = {
+      nodeType: 9,
+      title: 'web49',
+      body: {
+        nodeType: 1,
+        querySelectorAll(sel) {
+          const s = String(sel);
+          if (s.includes('model-response')) return [completedTurn];
+          if (s.includes('ql-editor') || s.includes('contenteditable')) return [composerEd];
+          if (s.includes('spark-thinking-steps')) return [sparkDone];
+          return [];
+        }
+      },
+      querySelectorAll(sel) { return this.body.querySelectorAll(sel); }
+    };
+    const win = {
+      location: { href: 'https://gemini.google.com/app/web49slug', hostname: 'gemini.google.com' },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' })
+    };
+
+    const cBridge = createOmniContentBridge({ doc, win, sendToBackground() {} });
+    const st = cBridge.getTabStatus('omni-mcp');
+    assert.strictEqual(st.busy, false, 'completed Task turn showing Complete + footer actions must NOT stay busy=true');
+    assert.strictEqual(st.progress_text, '', 'idle completed tab must clear progress_text so [生成中 · 进度:Complete] never lingers');
+    assert.strictEqual(st.has_draft, false);
+    cBridge.destroy();
+
+    // Belt-and-suspenders: even if an older content script reported busy=true with progress_text="Complete" and active_task_id="",
+    // bg bridge clears the stale Complete busy flag so continue_task_id dispatches smoothly!
+    const web49Tab = {
+      id: 538578,
+      windowId: 1,
+      url: 'https://gemini.google.com/app/web49slug',
+      title: 'web49',
+      active: false,
+      status: 'complete'
+    };
+    const mockChromeCont = {
+      runtime: { lastError: null },
+      storage: {
+        local: {
+          get(_k, cb) { cb({ [D.STORAGE_KEY]: D.mergeSettings({ omniBridgeEnabled: true, omniToken: 'tok_cont49' }) }); },
+          set(_p, cb) { if (cb) cb(); }
+        }
+      },
+      scripting: {
+        insertCSS(_o, cb) { if (cb) cb(); },
+        executeScript(_o, cb) { if (cb) cb([{ result: null }]); }
+      },
+      tabs: {
+        query(_q, cb) { cb([web49Tab]); },
+        get(_id, cb) { cb(web49Tab); },
+        update(_id, _p, cb) { if (cb) cb(web49Tab); },
+        sendMessage(_id, msg, cb) {
+          if (msg.type === 'GMAH_OMNI_TAB_PROBE') {
+            cb({
+              ok: true,
+              status: {
+                url: web49Tab.url,
+                conversation_id: 'chat:web49slug',
+                busy: true,
+                progress_text: 'Complete',
+                active_task_id: '',
+                has_draft: false
+              }
+            });
+            return;
+          }
+          if (msg.type === 'GMAH_OMNI_DISPATCH') {
+            cb({ accepted: true, state: 'running', conversation_id: 'chat:web49slug', conversation_url: web49Tab.url });
+            return;
+          }
+          cb({ ok: true });
+        }
+      }
+    };
+    const bgCont = createOmniBgBridge({ chromeApi: mockChromeCont, staggerMs: 0 });
+    const contOut = await bgCont.allocateAndDispatch({
+      task_id: 'gwt_cont_web49',
+      tab_id: 538578,
+      conversation_url: 'https://gemini.google.com/app/web49slug',
+      prompt: '基于上一轮诊断继续给出代码补丁'
+    });
+    assert.strictEqual(contOut.accepted, true, `continue_task_id on completed web49 tab failed: ${JSON.stringify(contOut)}`);
+    assert.strictEqual(contOut.tab_id, 538578);
+    bgCont.destroy();
+  });
 }
 
 module.exports = { runTests };

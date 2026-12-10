@@ -1678,11 +1678,65 @@
   function readPromptInputText(el) {
     if (!el) return '';
     const tag = (el.tagName || '').toUpperCase();
-    const raw =
-      tag === 'TEXTAREA' || tag === 'INPUT'
-        ? String(el.value || '')
-        : String(el.innerText || el.textContent || '');
-    return raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    if (tag === 'TEXTAREA' || tag === 'INPUT') {
+      return String(el.value || '')
+        .replace(/[\u200B-\u200F\u2028-\u202F\u205F\u2060\uFEFF]/g, '')
+        .replace(/[\u00A0\u3000]/g, ' ')
+        .trim();
+    }
+    const cls =
+      typeof el.className === 'string'
+        ? el.className
+        : (el.getAttribute && el.getAttribute('class')) || '';
+    const isQuillBlank = /\bql-blank\b/i.test(cls);
+    let raw = '';
+    if (el.childNodes && el.childNodes.length > 0) {
+      const parts = [];
+      const walk = (node) => {
+        if (!node) return;
+        if (node.nodeType === 3) {
+          parts.push(node.nodeValue || '');
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        if (node.hidden === true) return;
+        if (node.getAttribute) {
+          if (node.getAttribute('aria-hidden') === 'true') return;
+          if (node.getAttribute('data-placeholder') !== null && isQuillBlank) return;
+        }
+        const nTag = (node.tagName || '').toUpperCase();
+        if (nTag === 'MAT-ICON' || nTag === 'SVG' || nTag === 'SCRIPT' || nTag === 'STYLE') return;
+        const nCls =
+          typeof node.className === 'string'
+            ? node.className
+            : (node.getAttribute && node.getAttribute('class')) || '';
+        if (/\b(?:cdk-visually-hidden|visually-hidden|sr-only|ng-hide|placeholder|ql-clipboard)\b/i.test(nCls)) {
+          return;
+        }
+        if (nTag === 'BR') {
+          parts.push('\n');
+          return;
+        }
+        if (node.childNodes && node.childNodes.length > 0) {
+          for (let i = 0; i < node.childNodes.length; i++) walk(node.childNodes[i]);
+        } else {
+          parts.push(String(node.innerText || node.textContent || ''));
+        }
+      };
+      walk(el);
+      raw = parts.join('');
+    } else {
+      raw = String(el.innerText || el.textContent || '');
+    }
+    const cleaned = raw
+      .replace(/[\u200B-\u200F\u2028-\u202F\u205F\u2060\uFEFF]/g, '')
+      .replace(/[\u00A0\u3000]/g, ' ')
+      .trim();
+    if (isQuillBlank) {
+      const ph = String((el.getAttribute && el.getAttribute('data-placeholder')) || '').trim();
+      if (!cleaned || (ph && cleaned === ph)) return '';
+    }
+    return cleaned;
   }
 
   function dispatchSyntheticEvent(el, type, win, extra) {

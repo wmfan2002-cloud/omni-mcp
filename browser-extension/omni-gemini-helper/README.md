@@ -1,4 +1,4 @@
-# Omni-MCP Gemini Parallel Helper (v2.3.10)
+# Omni-MCP Gemini Parallel Helper (v2.3.11)
 
 `omni-mcp` 官方配套 Chrome / Edge (Manifest V3) 浏览器扩展。基于 [KenEasy Gemini MCP Auto Helper v2.2](https://github.com/ngiken/KenEasy-Gemini-MCP-Auto-Helper) (MIT) 深度构建，融合 [MCP-SuperAssistant-G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G) 的富文本轮次门控与 [Web2Term](https://github.com/naledao/Web2Term) 的未发草稿保护协议。
 
