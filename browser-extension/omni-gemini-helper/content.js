@@ -683,9 +683,46 @@
   /**
    * Collects the root node plus all nested open ShadowRoots once per scan pass.
    */
+  const SEARCH_ROOT_CACHE_MIN_NODES = 300;
+  const SEARCH_ROOT_CACHE_TTL_MS = 4000;
+  const searchRootCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+  let searchRootCacheGen = 0;
+
+  function invalidateSearchRootCache() {
+    searchRootCacheGen += 1;
+  }
+
+  function registerCachedShadowRoot(hostRoot, sr) {
+    if (!searchRootCache || !hostRoot || !sr) return;
+    const entry = searchRootCache.get(hostRoot);
+    if (!entry) return;
+    if (!entry.shadowRoots.includes(sr) && entry.shadowRoots.length < 255) {
+      entry.shadowRoots.push(sr);
+    }
+  }
+
   function collectSearchRoots(rootNode, out, depth, seen) {
     const roots = out || [];
     if (!rootNode) return roots;
+    const isTopLevel = (depth === undefined || depth === 0) && !seen;
+    if (isTopLevel && searchRootCache) {
+      const cached = searchRootCache.get(rootNode);
+      if (
+        cached &&
+        cached.nodeCount >= SEARCH_ROOT_CACHE_MIN_NODES &&
+        cached.gen === searchRootCacheGen &&
+        Date.now() - cached.scannedAt < SEARCH_ROOT_CACHE_TTL_MS
+      ) {
+        roots.push(rootNode);
+        for (let i = 0; i < cached.shadowRoots.length; i++) {
+          const sr = cached.shadowRoots[i];
+          if (sr && (!sr.host || sr.host.isConnected !== false)) {
+            roots.push(sr);
+          }
+        }
+        return roots;
+      }
+    }
     const visited = seen || new Set();
     if (visited.has(rootNode)) return roots;
     visited.add(rootNode);
@@ -694,9 +731,11 @@
     const d = typeof depth === 'number' ? depth : 0;
     if (d >= 32 || roots.length >= 256) return roots;
 
+    let topLevelNodeCount = 0;
     if (typeof rootNode.querySelectorAll === 'function') {
       try {
         const allNodes = rootNode.querySelectorAll('*');
+        if (isTopLevel) topLevelNodeCount = allNodes.length;
         for (let i = 0; i < allNodes.length; i++) {
           const node = allNodes[i];
           if (node && node.shadowRoot && !visited.has(node.shadowRoot)) {
@@ -704,6 +743,14 @@
           }
         }
       } catch (_) {}
+    }
+    if (isTopLevel && searchRootCache && topLevelNodeCount >= SEARCH_ROOT_CACHE_MIN_NODES) {
+      searchRootCache.set(rootNode, {
+        shadowRoots: roots.slice(1),
+        scannedAt: Date.now(),
+        nodeCount: topLevelNodeCount,
+        gen: searchRootCacheGen
+      });
     }
     return roots;
   }
@@ -1039,10 +1086,31 @@
     return false;
   }
 
+  function readFastNodeText(node) {
+    if (!node) return '';
+    // Prefer textContent to avoid forcing Blink synchronous layout reflow on multi-MB Task turns.
+    // Fall back to innerText only when textContent is empty (e.g. minimal unit-test DOM mocks).
+    try {
+      const tc = typeof node.textContent === 'string' ? node.textContent : '';
+      if (tc) return tc;
+    } catch (_) {}
+    try {
+      return typeof node.innerText === 'string' ? node.innerText : '';
+    } catch (_) {}
+    return '';
+  }
+
   function computeResponseFingerprint(turns) {
     if (!turns || turns.length === 0) return null;
     const latest = turns[turns.length - 1];
-    const text = D.normalizeText(latest.innerText || latest.textContent || '');
+    const raw = readFastNodeText(latest);
+    if (!raw) return null;
+    if (raw.length > 4096) {
+      const tail = D.normalizeText(raw.slice(-1200)).slice(-300);
+      if (!tail) return null;
+      return `${turns.length}|${raw.length}|${tail}`;
+    }
+    const text = D.normalizeText(raw);
     if (!text) return null;
     const tail = text.slice(-300);
     return `${turns.length}|${text.length}|${tail}`;
@@ -1051,7 +1119,14 @@
   function computeContentFingerprint(turns) {
     if (!turns || turns.length === 0) return null;
     const latest = turns[turns.length - 1];
-    const text = D.normalizeText(latest.innerText || latest.textContent || '');
+    const raw = readFastNodeText(latest);
+    if (!raw) return null;
+    if (raw.length > 4096) {
+      const tail = D.normalizeText(raw.slice(-1200)).slice(-300);
+      if (!tail) return null;
+      return `${raw.length}|${tail}`;
+    }
+    const text = D.normalizeText(raw);
     if (!text) return null;
     const tail = text.slice(-300);
     return `${text.length}|${tail}`;
@@ -1060,7 +1135,7 @@
   function getLatestResponseText(turns) {
     if (!turns || turns.length === 0) return '';
     const latest = turns[turns.length - 1];
-    return (latest.innerText || latest.textContent || '').trim();
+    return readFastNodeText(latest).trim();
   }
 
   const BG_ALLOW_RETRY_DELAY_MS = 2500;
@@ -5878,6 +5953,10 @@
   // Export for unit / integration tests
   root.GMAH_ENGINE = {
     GmahEngine,
+    collectSearchRoots,
+    queryAllFromRoots,
+    invalidateSearchRootCache,
+    readFastNodeText,
     collectClickableElements,
     getAssistantTurns,
     isIgnoredAncestor,
@@ -6486,8 +6565,15 @@
       }
     }
 
-    function runScanAndSchedule() {
+    let lastScanRunAt = 0;
+    function runScanAndSchedule(opts) {
       if (!isContextAlive() || !canRunScanInCurrentVisibility()) return null;
+      const minIntervalMs = opts && typeof opts.minIntervalMs === 'number' ? opts.minIntervalMs : 0;
+      const scanNow = Date.now();
+      if (minIntervalMs > 0 && lastScanRunAt > 0 && scanNow - lastScanRunAt < minIntervalMs) {
+        return null;
+      }
+      lastScanRunAt = scanNow;
       const res = engine.scanOnce();
       scheduleFollowupForResult(res);
       return res;
@@ -6666,14 +6752,22 @@
     // When tab is hidden/minimized or unfocused and backgroundMode is on, use microtask scheduling
     // PLUS Service Worker delayed ticks so Chrome's background timer throttling can never stall clicks!
     let lastMicrotaskScanAt = 0;
+    let lastBgTickScheduledAt = 0;
+    let lastCharDataScheduleAt = 0;
     let microtaskQueued = false;
     const observedShadowRoots = typeof WeakSet === 'function' ? new WeakSet() : null;
+    const SKIP_SHADOW_SCAN_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'SVG', 'PATH', 'BR', 'HR', 'IMG', 'LINK', 'META']);
 
     function observeShadowTree(rootNode) {
       if (!observer || !rootNode) return;
+      if (rootNode.nodeType === 1) {
+        const tg = (rootNode.tagName || '').toUpperCase();
+        if (SKIP_SHADOW_SCAN_TAGS.has(tg)) return;
+      }
       const attach = (sr) => {
         if (!sr || (observedShadowRoots && observedShadowRoots.has(sr))) return;
         if (observedShadowRoots) observedShadowRoots.add(sr);
+        registerCachedShadowRoot(document.body || document, sr);
         try {
           observer.observe(sr, {
             childList: true,
@@ -6687,6 +6781,10 @@
       if (rootNode.shadowRoot) {
         attach(rootNode.shadowRoot);
         observeShadowTree(rootNode.shadowRoot);
+      }
+      // Leaf elements (e.g. streamed markdown <span>/<code> tokens) have no child elements: skip querySelectorAll('*').
+      if (rootNode.nodeType === 1 && typeof rootNode.childElementCount === 'number' && rootNode.childElementCount === 0) {
+        return;
       }
       if (typeof rootNode.querySelectorAll === 'function') {
         const descendants = rootNode.querySelectorAll('*');
@@ -6709,14 +6807,15 @@
             microtaskQueued = false;
             if (!isContextAlive() || !canRunScanInCurrentVisibility()) return;
             const now = Date.now();
-            if (now - lastMicrotaskScanAt >= 200) {
+            if (now - lastMicrotaskScanAt >= 700) {
               lastMicrotaskScanAt = now;
               runScanAndSchedule();
-            } else {
-              // Fast 250ms SW follow-up so rapid MCP Allow dialogs aren't delayed while Continue still settles cleanly
+            } else if (now - lastBgTickScheduledAt >= 600) {
+              // Coalesced SW follow-up tick so rapid token bursts never flood Chrome IPC
+              lastBgTickScheduledAt = now;
               sendToBackground({
                 type: 'GMAH_SCHEDULE_TICK',
-                delayMs: 250,
+                delayMs: 450,
                 reason: 'bg_mutation_burst'
               });
             }
@@ -6736,12 +6835,14 @@
       observer = new MutationObserver((mutations) => {
         if (!isContextAlive()) return;
         let relevantContent = false;
+        let structuralChange = false;
         let relevantAttr = false;
         for (const m of mutations) {
           if (m.addedNodes && m.addedNodes.length > 0) {
             for (let i = 0; i < m.addedNodes.length; i++) {
               const added = m.addedNodes[i];
               if (added && added.nodeType === 1 && !isIgnoredAncestor(added)) {
+                structuralChange = true;
                 observeShadowTree(added);
               }
             }
@@ -6756,7 +6857,15 @@
         }
         if (relevantContent) {
           engine.recordMutation();
-          scheduleScan(300);
+          if (structuralChange) {
+            scheduleScan(300);
+          } else {
+            const now = Date.now();
+            if (now - lastCharDataScheduleAt >= 500) {
+              lastCharDataScheduleAt = now;
+              scheduleScan(450);
+            }
+          }
         } else if (relevantAttr) {
           scheduleScan(200);
         }
@@ -6817,10 +6926,12 @@
             return;
           }
           if (msg.type === 'GMAH_BG_TICK') {
+            let scanned = false;
             if (canRunScanInCurrentVisibility()) {
               runScanAndSchedule();
+              scanned = true;
             }
-            notifyOmniTick(msg.source || 'port_tick');
+            notifyOmniTick(msg.source || 'port_tick', { justScanned: scanned });
             try {
               if (bgPort === port) port.postMessage({ type: 'GMAH_TAB_PONG', ts: Date.now() });
             } catch (_) {
@@ -6887,9 +6998,9 @@
         return () => omniTickListeners.delete(fn);
       }
     };
-    function notifyOmniTick(source) {
+    function notifyOmniTick(source, meta) {
       for (const fn of omniTickListeners) {
-        try { fn(source); } catch (_) {}
+        try { fn(source, meta); } catch (_) {}
       }
     }
 
@@ -6914,11 +7025,13 @@
       if (hud && engine.settings.showHud && !document.getElementById('gmah-hud')) {
         hud.mount();
       }
+      let scanned = false;
       if (canRunScanInCurrentVisibility()) {
         runScanAndSchedule();
+        scanned = true;
       }
-      notifyOmniTick('fg_heartbeat');
-    }, 900);
+      notifyOmniTick('fg_heartbeat', { justScanned: scanned });
+    }, 1800);
 
     // Runtime message listener for popup quick actions & background alarm wakes
     if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
@@ -6936,10 +7049,10 @@
           }
           if (canRunScanInCurrentVisibility()) {
             const res = runScanAndSchedule();
-            notifyOmniTick(msg.source || 'bg_tick');
+            notifyOmniTick(msg.source || 'bg_tick', { justScanned: true });
             sendResponse({ ok: true, result: res });
           } else {
-            notifyOmniTick(msg.source || 'bg_tick');
+            notifyOmniTick(msg.source || 'bg_tick', { justScanned: false });
             sendResponse({ ok: true, skipped: 'background_disabled' });
           }
         } else if (msg.type === 'GMAH_APPLY_SETTINGS' && msg.settings) {

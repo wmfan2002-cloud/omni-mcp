@@ -7,9 +7,10 @@
 
   const STORAGE_KEY = (D && D.STORAGE_KEY) || 'gmah_settings_v1';
   const PAIRING_STORAGE_KEY = 'gmah_omni_pairing_v1';
-  const EXTENSION_VERSION = '2.3.11';
+  const EXTENSION_VERSION = '2.3.12';
   const WS_HEARTBEAT_MS = 18000;
-  const ACTIVE_TASK_WATCHDOG_MS = 1400;
+  const ACTIVE_TASK_WATCHDOG_MS = 3000;
+  const RAF_PATCH_REFRESH_MS = 30000;
   const DISPATCH_STAGGER_MS = 650;
   const NEW_TAB_READY_TIMEOUT_MS = 22000;
   const PAIR_SESSION_TTL_MS = 10 * 60 * 1000;
@@ -1116,6 +1117,58 @@
       return null;
     }
 
+    function countTopLevelTurns(allNodes, isMatch) {
+      const hits = [];
+      for (let i = 0; i < allNodes.length; i++) {
+        if (isMatch(allNodes[i])) hits.push(allNodes[i]);
+      }
+      if (hits.length <= 1) return hits.length;
+      let count = 0;
+      for (let i = 0; i < hits.length; i++) {
+        const node = hits[i];
+        let nested = false;
+        for (let j = 0; j < hits.length; j++) {
+          if (i === j) continue;
+          const other = hits[j];
+          if (other && typeof other.contains === 'function') {
+            try {
+              if (other.contains(node)) {
+                nested = true;
+                break;
+              }
+            } catch (_) {}
+          }
+        }
+        if (!nested) count++;
+      }
+      return count;
+    }
+
+    function findNewChatTrigger(allNodes) {
+      const nodes = Array.isArray(allNodes) ? allNodes : walkDeep(d.body || d);
+      const NEW_CHAT_RE = /^(?:new\s*chat|start\s*new\s*chat|新对话|新對話|发起新对话|發起新對話|新しいチャット)$/i;
+      for (let i = 0; i < nodes.length; i++) {
+        const n = nodes[i];
+        const tg = (n.tagName || '').toUpperCase();
+        const role = (n.getAttribute && n.getAttribute('role')) || '';
+        if (tg !== 'A' && tg !== 'BUTTON' && role !== 'button' && role !== 'link') continue;
+        if (!isVis(n, false) || isDisabled(n)) continue;
+        const href = (n.getAttribute && n.getAttribute('href')) || '';
+        const testId = (n.getAttribute && (n.getAttribute('data-test-id') || n.getAttribute('data-testid'))) || '';
+        const aria = (n.getAttribute && (n.getAttribute('aria-label') || n.getAttribute('title'))) || '';
+        const txt = extractCleanLines(n).join(' ').trim();
+        if (
+          /^\/(?:u\/\d+\/)?app\/?$/i.test(href) ||
+          /new[-_]?chat/i.test(testId) ||
+          NEW_CHAT_RE.test(aria.trim()) ||
+          NEW_CHAT_RE.test(txt)
+        ) {
+          return n;
+        }
+      }
+      return null;
+    }
+
     // --- Execute requested atomic step ---
     if (step === 'prepare') {
       if (!args.skipCloseMenus) closeMenus(false);
@@ -1137,8 +1190,14 @@
         }
       );
       const draft = readUserDraft(ed, args.mcpApp || '');
-      const userTurns = all.filter((n) => /^(?:USER-QUERY)$/.test((n.tagName || '').toUpperCase()) || /\b(?:user-message|human-message)\b/i.test(getCls(n))).length;
-      const asstTurns = all.filter((n) => /^(?:MODEL-RESPONSE)$/.test((n.tagName || '').toUpperCase()) || /\bmodel-response\b/i.test(getCls(n))).length;
+      const userTurns = countTopLevelTurns(
+        all,
+        (n) => /^(?:USER-QUERY)$/.test((n.tagName || '').toUpperCase()) || /\b(?:user-message|human-message)\b/i.test(getCls(n))
+      );
+      const asstTurns = countTopLevelTurns(
+        all,
+        (n) => /^(?:MODEL-RESPONSE)$/.test((n.tagName || '').toUpperCase()) || /\bmodel-response\b/i.test(getCls(n))
+      );
       const sw = findModelSwitcher();
       const md = findModeControls();
       const hasTaskMarkers =
@@ -1160,6 +1219,13 @@
         inferredThreadMode: md.activeMode || (hasTaskMarkers ? 'task' : ''),
         hasModeControls: Boolean(md.chatEl && md.taskEl)
       };
+    }
+
+    if (step === 'click_new_chat') {
+      const btn = findNewChatTrigger();
+      if (!btn) return { handled: true, ok: false, reason: 'new_chat_trigger_not_found' };
+      fireSingleClick(btn);
+      return { handled: true, ok: true };
     }
 
     if (step === 'switch_mode') {
@@ -1804,8 +1870,14 @@
       const ed = findEditor();
       const remLen = readEditor(ed).length;
       const all = walkDeep(d.body || d);
-      const userTurns = all.filter((n) => /^(?:USER-QUERY)$/.test((n.tagName || '').toUpperCase()) || /\b(?:user-message|human-message)\b/i.test(getCls(n))).length;
-      const asstTurns = all.filter((n) => /^(?:MODEL-RESPONSE)$/.test((n.tagName || '').toUpperCase()) || /\bmodel-response\b/i.test(getCls(n))).length;
+      const userTurns = countTopLevelTurns(
+        all,
+        (n) => /^(?:USER-QUERY)$/.test((n.tagName || '').toUpperCase()) || /\b(?:user-message|human-message)\b/i.test(getCls(n))
+      );
+      const asstTurns = countTopLevelTurns(
+        all,
+        (n) => /^(?:MODEL-RESPONSE)$/.test((n.tagName || '').toUpperCase()) || /\bmodel-response\b/i.test(getCls(n))
+      );
       const curUrl = String((w.location && w.location.href) || '');
       const urlMoved = Boolean(
         curUrl &&
@@ -1924,6 +1996,7 @@
     const tabCache = new Map(); // tabId -> TabInfo
     const reservedTabs = new Set(); // tabIds currently mid-allocation
     const taskToTab = new Map(); // taskId -> tabId
+    const rafPatchedAt = new Map(); // tabId -> last MAIN-world rAF shim injection timestamp
     const cancelledPendingTasks = new Set();
     const pendingTaskUpdates = new Map(); // taskId -> latest ws task_update payload (flushed on WS ready)
     let activeTaskWatchdogTimer = null;
@@ -2113,9 +2186,15 @@
       return info;
     }
 
-    function wakeHiddenTaskTab(tabId) {
+    function wakeHiddenTaskTab(tabId, force) {
       if (!api || !api.scripting || typeof api.scripting.executeScript !== 'function') return;
       if (typeof tabId !== 'number') return;
+      const now = nowFn();
+      const prevAt = rafPatchedAt.get(tabId) || 0;
+      if (!force && prevAt > 0 && now - prevAt < RAF_PATCH_REFRESH_MS) {
+        return;
+      }
+      rafPatchedAt.set(tabId, now);
       try {
         const res = api.scripting.executeScript(
           {
@@ -2314,7 +2393,7 @@
      * -> @MCP Mention -> Prompt Fill -> ↑ Send directly from Service Worker unthrottled timers + single-shot MAIN world.
      * Returns null if scripting.executeScript is a no-op stub (e.g. unit test mocks) so content-script fallback runs.
      */
-    async function orchestrateMainWorldDispatch(tabId, dispatchPayload, execSpec, isColdNewTab) {
+    async function orchestrateMainWorldDispatch(tabId, dispatchPayload, execSpec, isColdNewTab, expectFreshChat) {
       const isCancelled = () => cancelledPendingTasks.has(String(dispatchPayload.task_id || '').trim());
       const cancelledResult = () => ({ accepted: false, error: '任务在提交过程中已取消' });
       const hintMcpApp = String(dispatchPayload.mcp_app || settings.omniDefaultMcpApp || '')
@@ -2337,6 +2416,31 @@
         return { accepted: false, error: '未找到 Gemini 输入框（请确认已登录 gemini.google.com）' };
       }
       if (isCancelled()) return cancelledResult();
+
+      // Guard against Gemini SPA redirecting a newly opened /app tab onto a stale historical conversation
+      const isStaleRedirect = (p) =>
+        Boolean(p && (extractConvSlug(p.url) !== '' || (p.userTurns || 0) > 0 || (p.asstTurns || 0) > 0));
+      if (expectFreshChat && isStaleRedirect(prep)) {
+        const ncRes = await execMainWorldStep(tabId, 'click_new_chat', {});
+        if (ncRes && ncRes.ok) {
+          for (let r = 0; r < 22; r++) {
+            if (isCancelled()) return cancelledResult();
+            await waitMs(200);
+            const freshPrep = await execMainWorldStep(tabId, 'prepare', { skipCloseMenus: true, mcpApp: hintMcpApp });
+            if (freshPrep && freshPrep.ok) {
+              prep = freshPrep;
+              if (!isStaleRedirect(prep)) break;
+            }
+          }
+        }
+        if (isStaleRedirect(prep)) {
+          return {
+            accepted: false,
+            error: `新建的 Gemini 标签页被重定向到历史会话 (${prep.url || 'unknown'})，已中止派发以避免污染旧对话`
+          };
+        }
+      }
+
       if (prep.hasDraft) {
         return { accepted: false, error: '当前标签页含有用户未发送草稿，已跳过以保护草稿' };
       }
@@ -3116,11 +3220,12 @@
       taskToTab.set(taskId, targetTabId);
       startActiveTaskWatchdog();
 
-      return { taskId, targetTabId, createdColdTab, params, execSpec };
+      const expectFreshChat = Boolean(!wantConvUrl && createdColdTab);
+      return { taskId, targetTabId, createdColdTab, expectFreshChat, params, execSpec };
     }
 
     async function dispatchReservedTask(reservation) {
-      const { taskId, targetTabId, createdColdTab, params, execSpec } = reservation;
+      const { taskId, targetTabId, createdColdTab, expectFreshChat, params, execSpec } = reservation;
       const releaseReservation = () => {
         reservedTabs.delete(targetTabId);
         taskToTab.delete(taskId);
@@ -3147,7 +3252,7 @@
           await waitMs(staggerMs - elapsedSinceLast);
         }
         lastDispatchAt = nowFn();
-        wakeHiddenTaskTab(targetTabId);
+        wakeHiddenTaskTab(targetTabId, true);
 
         const isReusingTab = Boolean(
           normalizeContinuationUrl(params && params.conversation_url) || (Number(params && params.tab_id) || 0) > 0
@@ -3166,7 +3271,13 @@
           reusing_existing_tab: isReusingTab
         });
 
-        const mwOutcome = await orchestrateMainWorldDispatch(targetTabId, dispatchPayload, execSpec, createdColdTab);
+        const mwOutcome = await orchestrateMainWorldDispatch(
+          targetTabId,
+          dispatchPayload,
+          execSpec,
+          createdColdTab,
+          expectFreshChat
+        );
         if (mwOutcome && !mwOutcome.accepted) {
           releaseReservation();
           return { accepted: false, error: mwOutcome.error || '页面主世界提交失败' };
@@ -3240,6 +3351,131 @@
       return { cancelled: true };
     }
 
+    function removeChromeTab(tabId) {
+      return new Promise((resolve) => {
+        if (!api || !api.tabs || typeof api.tabs.remove !== 'function' || typeof tabId !== 'number') {
+          resolve({ ok: false, error: 'tabs_remove_unavailable' });
+          return;
+        }
+        try {
+          api.tabs.remove(tabId, () => {
+            const err = api.runtime && api.runtime.lastError;
+            if (err) {
+              resolve({ ok: false, error: err.message || 'remove_failed' });
+            } else {
+              resolve({ ok: true });
+            }
+          });
+        } catch (err) {
+          resolve({ ok: false, error: String((err && err.message) || err) });
+        }
+      });
+    }
+
+    async function handleCloseTabs(params) {
+      const p = params && typeof params === 'object' ? params : {};
+      const force = Boolean(p.force);
+      const closeIdle = Boolean(p.close_idle);
+      const requestedIds = [];
+      const seenReq = new Set();
+      if (Number(p.tab_id) > 0) {
+        const id = Number(p.tab_id);
+        seenReq.add(id);
+        requestedIds.push(id);
+      }
+      if (Array.isArray(p.tab_ids)) {
+        for (let i = 0; i < p.tab_ids.length; i++) {
+          const id = Number(p.tab_ids[i]);
+          if (Number.isFinite(id) && id > 0 && !seenReq.has(id)) {
+            seenReq.add(id);
+            requestedIds.push(id);
+          }
+        }
+      }
+
+      const liveTabs = await collectLiveGeminiTabs();
+      const liveById = new Map();
+      for (let i = 0; i < liveTabs.length; i++) {
+        liveById.set(liveTabs[i].tab_id, liveTabs[i]);
+      }
+
+      const targets = [];
+      const closed = [];
+      const skipped = [];
+
+      if (requestedIds.length > 0) {
+        for (let i = 0; i < requestedIds.length; i++) {
+          const id = requestedIds[i];
+          const info = liveById.get(id);
+          if (!info) {
+            skipped.push({ tab_id: id, reason: 'not_found_or_not_gemini_tab' });
+            continue;
+          }
+          targets.push(info);
+        }
+      } else if (closeIdle) {
+        for (let i = 0; i < liveTabs.length; i++) {
+          const t = liveTabs[i];
+          // Protect fresh /app landing tabs, busy tabs, reserved tabs, and draft tabs when close_idle=true
+          const isHistoricalChat = Boolean(extractConvSlug(t.url) || (t.conversation_id && t.conversation_id !== 'landing'));
+          if (!isHistoricalChat) continue;
+          if (!force && (t.busy || t.active_task_id || reservedTabs.has(t.tab_id) || t.has_draft)) continue;
+          targets.push(t);
+        }
+      } else {
+        return { closed: [], skipped: [], remaining_tabs: liveTabs.length, error: '请提供 tab_id / tab_ids 或设置 close_idle=true' };
+      }
+
+      for (let i = 0; i < targets.length; i++) {
+        const info = targets[i];
+        const tid = info.tab_id;
+        const isBusy = Boolean(info.busy || info.active_task_id || reservedTabs.has(tid));
+        if (!force && isBusy) {
+          skipped.push({ tab_id: tid, reason: 'tab_busy' });
+          continue;
+        }
+        if (!force && info.has_draft) {
+          skipped.push({ tab_id: tid, reason: 'has_draft' });
+          continue;
+        }
+        const remRes = await removeChromeTab(tid);
+        if (remRes.ok) {
+          closed.push(tid);
+          tabCache.delete(tid);
+          reservedTabs.delete(tid);
+          rafPatchedAt.delete(tid);
+          for (const [mappedTaskId, mappedTabId] of Array.from(taskToTab.entries())) {
+            if (mappedTabId === tid) {
+              taskToTab.delete(mappedTaskId);
+              cancelledPendingTasks.delete(mappedTaskId);
+              const closeAbortMsg = {
+                type: 'task_update',
+                task_id: mappedTaskId,
+                state: 'cancelled',
+                tab_id: tid,
+                error: '执行该任务的 Gemini 浏览器标签页已被主控 Agent 关闭'
+              };
+              if (!sendWsJson(closeAbortMsg)) {
+                pendingTaskUpdates.set(mappedTaskId, closeAbortMsg);
+              }
+            }
+          }
+          if (taskToTab.size === 0) stopActiveTaskWatchdog();
+        } else {
+          skipped.push({ tab_id: tid, reason: remRes.error || 'remove_failed' });
+        }
+      }
+
+      if (closed.length > 0 && ws && ws.readyState === 1 && connState === 'connected') {
+        sendWsJson({ type: 'tabs_sync', tabs: Array.from(tabCache.values()) });
+      }
+      return {
+        closed,
+        skipped,
+        remaining_tabs: tabCache.size
+      };
+    }
+
     async function handleServerRpc(reqId, method, params) {
       try {
         if (method === 'list_tabs') {
@@ -3254,6 +3490,11 @@
         }
         if (method === 'cancel_task') {
           const result = await handleCancelTask(params);
+          sendWsJson({ type: 'response', id: reqId, result });
+          return;
+        }
+        if (method === 'close_tabs' || method === 'close_tab') {
+          const result = await handleCloseTabs(params);
           sendWsJson({ type: 'response', id: reqId, result });
           return;
         }
@@ -3627,6 +3868,7 @@
     function handleTabRemoved(tabId) {
       tabCache.delete(tabId);
       reservedTabs.delete(tabId);
+      rafPatchedAt.delete(tabId);
       for (const [taskId, mappedTabId] of Array.from(taskToTab.entries())) {
         if (mappedTabId === tabId) {
           taskToTab.delete(taskId);
@@ -3712,7 +3954,8 @@
       handleTabRemoved,
       handleStorageChanged,
       collectLiveGeminiTabs,
-      allocateAndDispatch
+      allocateAndDispatch,
+      handleCloseTabs
     };
   }
 

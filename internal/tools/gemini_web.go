@@ -48,6 +48,9 @@ type geminiWebArgs struct {
 	MCPApp           string               `json:"mcp_app"`
 	UseMention       *bool                `json:"use_mention"`
 	TabID            int                  `json:"tab_id"`
+	TabIDs           []int                `json:"tab_ids"`
+	CloseIdle        bool                 `json:"close_idle"`
+	Force            bool                 `json:"force"`
 	NewTab           bool                 `json:"new_tab"`
 	ContinueTaskID   string               `json:"continue_task_id"`
 	Mode             string               `json:"mode"`
@@ -91,7 +94,7 @@ func (t *geminiWebTool) Definition() mcp.ToolDef {
 		Description: `供本地主控 Coding Agent 通过配套浏览器插件调度 1～N 个网页版 Gemini 会话进行并行开发、调研或代码审查（支持自动在输入框触发 @mcp_app 标签、后台自动点击「始终允许」并异步回收结果）。
 注意：若你自身就是被调度的网页版 Gemini Worker，请直接调用 read/search/apply_patch/git_inspect/shell/checkpoint 完成任务，切勿递归调用本工具。`,
 		InputSchema: schema(map[string]any{
-			"action":             enumProp("操作：status（查看在线浏览器、标签页与任务状态）| dispatch（派发单个或批量并行任务）| wait（等待任务完成并取回结果）| cancel（终止运行中任务）", "status", "dispatch", "wait", "cancel"),
+			"action":             enumProp("操作：status（查看在线浏览器、标签页与任务状态）| dispatch（派发单个或批量并行任务）| wait（等待任务完成并取回结果）| cancel（终止运行中任务）| close_tab（关闭指定或空闲已完成的 Gemini 标签页以释放内存）", "status", "dispatch", "wait", "cancel", "close_tab"),
 			"browser":            strProp("可选：指定目标浏览器实例名（仅连接单个 Chrome 时可省略）"),
 			"prompt":             strProp("action=dispatch 单任务模式下的任务指令（批量并行请用 tasks 数组）"),
 			"label":              strProp("单任务简短标签"),
@@ -99,7 +102,10 @@ func (t *geminiWebTool) Definition() mcp.ToolDef {
 			"use_mention":        boolProp("是否在开头自动触发 @mcp_app 应用标签（默认 true）"),
 			"workspace_path":     strProp("限定该任务操作的目录或 git worktree 路径"),
 			"checkpoint_key":     strProp("要求网页版 Gemini 完工后保存进度的 checkpoint key"),
-			"tab_id":             intProp("可选：指定浏览器 tab_id", 0, 0),
+			"tab_id":             intProp("可选：指定浏览器 tab_id（dispatch 复用或 close_tab 关闭单个标签页）", 0, 0),
+			"tab_ids":            arrProp("action=close_tab 时批量关闭的 Gemini 标签页 tab_id 列表", map[string]any{"type": "integer"}),
+			"close_idle":         boolProp("action=close_tab 时关闭所有空闲无草稿的已完成历史对话标签页（保留 /app 空白页与运行中/有草稿标签页）"),
+			"force":              boolProp("action=close_tab 时强制关闭（即使标签页正忙或有未发草稿；默认 false 安全跳过）"),
 			"new_tab":            boolProp("强制在后台新建 Gemini 标签页"),
 			"continue_task_id":   strProp("可选：在指定已有 task_id 的原对话中继续追问（若标签页已关闭会自动按原会话 URL 重新打开）"),
 			"mode":               enumProp("可选：网页端对话模式 chat（对话）| task（Agent 任务模式）", "chat", "task"),
@@ -148,8 +154,10 @@ func (t *geminiWebTool) Call(cc *mcp.CallContext, raw json.RawMessage) (*mcp.Cal
 		return t.handleWait(cc.Ctx, a)
 	case "cancel":
 		return t.handleCancel(cc.Ctx, a)
+	case "close_tab":
+		return t.handleCloseTab(cc.Ctx, a)
 	default:
-		return mcp.ToolError("不支持的 action %q；可选 status、dispatch、wait、cancel", a.Action), nil
+		return mcp.ToolError("不支持的 action %q；可选 status、dispatch、wait、cancel、close_tab", a.Action), nil
 	}
 }
 
@@ -480,6 +488,52 @@ func (t *geminiWebTool) handleCancel(ctx context.Context, a geminiWebArgs) (*mcp
 	return mcp.Text(strings.TrimSpace(sb.String())).WithStructured(map[string]any{
 		"cancelled": ids,
 		"tasks":     snaps,
+	}), nil
+}
+
+func (t *geminiWebTool) handleCloseTab(ctx context.Context, a geminiWebArgs) (*mcp.CallToolResult, error) {
+	tabIDs := make([]int, 0, len(a.TabIDs)+1)
+	if a.TabID > 0 {
+		tabIDs = append(tabIDs, a.TabID)
+	}
+	for i := 0; i < len(a.TabIDs); i++ {
+		if a.TabIDs[i] > 0 {
+			tabIDs = append(tabIDs, a.TabIDs[i])
+		}
+	}
+	if len(tabIDs) == 0 && !a.CloseIdle {
+		return mcp.ToolError("action=close_tab 必须提供 tab_id / tab_ids，或设置 close_idle=true"), nil
+	}
+
+	res, err := t.d.Browser.CloseTabs(ctx, a.Browser, tabIDs, a.CloseIdle, a.Force)
+	if err != nil {
+		return mcp.ToolError("关闭 Gemini 标签页失败：%s", err.Error()), nil
+	}
+
+	var sb strings.Builder
+	if len(res.Closed) > 0 {
+		closedLabels := make([]string, 0, len(res.Closed))
+		for i := 0; i < len(res.Closed); i++ {
+			closedLabels = append(closedLabels, fmt.Sprintf("tab#%d", res.Closed[i]))
+		}
+		fmt.Fprintf(&sb, "✓ 已在 **%s** 关闭 %d 个 Gemini 标签页：%s（剩余 %d 个标签页）。\n",
+			res.Browser, len(res.Closed), strings.Join(closedLabels, ", "), res.RemainingTabs)
+	} else {
+		fmt.Fprintf(&sb, "未关闭任何标签页（**%s** 当前剩余 %d 个 Gemini 标签页）。\n", res.Browser, res.RemainingTabs)
+	}
+	if len(res.Skipped) > 0 {
+		sb.WriteString("已跳过：\n")
+		for i := 0; i < len(res.Skipped); i++ {
+			sk := res.Skipped[i]
+			fmt.Fprintf(&sb, "- tab#%d：%s\n", sk.TabID, sk.Reason)
+		}
+	}
+
+	return mcp.Text(strings.TrimSpace(sb.String())).WithStructured(map[string]any{
+		"browser":        res.Browser,
+		"closed":         res.Closed,
+		"skipped":        res.Skipped,
+		"remaining_tabs": res.RemainingTabs,
 	}), nil
 }
 

@@ -3,7 +3,7 @@
 const assert = require('assert');
 const D = require('../defaults.js');
 const E = require('../content.js');
-const { createOmniContentBridge, findMentionOption, extractLiveThinkingProgress } = require('../bridge_content.js');
+const { createOmniContentBridge, findMentionOption, extractLiveThinkingProgress, hasTurnCompletionActions } = require('../bridge_content.js');
 const { createOmniBgBridge, mainWorldDispatchStep, buildWsEndpoint } = require('../bridge_bg.js');
 
 function makeSimpleElement(tag, props) {
@@ -2719,6 +2719,308 @@ function runTests(test) {
     assert.strictEqual(contOut.accepted, true, `continue_task_id on completed web49 tab failed: ${JSON.stringify(contOut)}`);
     assert.strictEqual(contOut.tab_id, 538578);
     bgCont.destroy();
+  });
+
+  test('v2.3.12: collectSearchRoots caches large DOM shadow roots & response fingerprints avoid innerText reflow', () => {
+    const sr = { nodeType: 11, querySelectorAll: () => [] };
+    const dummyNodes = [];
+    for (let i = 0; i < 350; i++) {
+      dummyNodes.push(i === 10 ? { nodeType: 1, shadowRoot: sr } : { nodeType: 1 });
+    }
+    sr.host = { isConnected: true };
+    let starScans = 0;
+    const largeBody = {
+      nodeType: 1,
+      querySelectorAll(sel) {
+        if (sel === '*') {
+          starScans += 1;
+          return dummyNodes;
+        }
+        return [];
+      }
+    };
+    E.invalidateSearchRootCache();
+    for (let k = 0; k < 5; k++) {
+      const roots = E.collectSearchRoots(largeBody, []);
+      assert.strictEqual(roots.length, 2, 'should include body and cached ShadowRoot');
+      assert.strictEqual(roots[1], sr);
+    }
+    assert.strictEqual(starScans, 1, `expected single querySelectorAll("*") scan on cached large DOM, got ${starScans}`);
+    E.invalidateSearchRootCache();
+    E.collectSearchRoots(largeBody, []);
+    assert.strictEqual(starScans, 2, 'invalidateSearchRootCache must force fresh scan');
+
+    let innerTextReads = 0;
+    const bigTurn = {
+      nodeType: 1,
+      textContent: 'A'.repeat(6000) + ' final_unique_tail_marker',
+      get innerText() {
+        innerTextReads += 1;
+        return this.textContent;
+      }
+    };
+    const fp1 = E.computeResponseFingerprint([bigTurn]);
+    const fp2 = E.computeContentFingerprint([bigTurn]);
+    assert.ok(fp1 && fp1.includes('final_unique_tail_marker'));
+    assert.ok(fp2 && fp2.includes('final_unique_tail_marker'));
+    assert.strictEqual(innerTextReads, 0, 'fingerprints must read textContent without forcing innerText reflow');
+  });
+
+  test('v2.3.12: collapsed empty-text Task turn & ghost hidden stop button complete cleanly while code Copy button is ignored', async () => {
+    const codeCopyBtn = {
+      nodeType: 1,
+      tagName: 'BUTTON',
+      getAttribute(k) { return k === 'aria-label' ? 'Copy code' : ''; },
+      closest(sel) { return String(sel).includes('pre') || String(sel).includes('code') ? {} : null; }
+    };
+    const streamingCodeTurn = {
+      nodeType: 1,
+      tagName: 'MODEL-RESPONSE',
+      querySelectorAll(sel) {
+        return String(sel).includes('Copy') ? [codeCopyBtn] : [];
+      }
+    };
+    const win = {
+      location: { href: 'https://gemini.google.com/app/task_hang_test', hostname: 'gemini.google.com' },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' })
+    };
+    assert.strictEqual(
+      hasTurnCompletionActions(streamingCodeTurn, win),
+      false,
+      'code block Copy button must NOT be mistaken for turn completion actions'
+    );
+
+    const thumbUpBtn = {
+      nodeType: 1,
+      tagName: 'BUTTON',
+      getAttribute(k) { return k === 'aria-label' ? 'Good response' : ''; },
+      closest() { return null; }
+    };
+    const collapsedDoneTurn = {
+      nodeType: 1,
+      tagName: 'MODEL-RESPONSE',
+      textContent: '',
+      innerText: '',
+      querySelectorAll(sel) {
+        const s = String(sel);
+        if (s.includes('Good response') || s.includes('message-actions')) return [thumbUpBtn];
+        if (s.includes('spark-thinking-steps')) {
+          return [{ nodeType: 1, innerText: 'Complete', textContent: 'Complete', closest: () => null }];
+        }
+        return [];
+      }
+    };
+    const ghostStopBtn = {
+      nodeType: 1,
+      tagName: 'BUTTON',
+      className: 'stop-button',
+      getAttribute(k) { return k === 'aria-label' ? 'Stop' : ''; },
+      closest() { return null; }
+    };
+    const doc = {
+      nodeType: 9,
+      hidden: true,
+      title: 'Gemini Task',
+      body: {
+        nodeType: 1,
+        querySelectorAll(sel) {
+          const s = String(sel);
+          if (s.includes('model-response')) return [collapsedDoneTurn];
+          if (s.includes('stop-button') || s.includes('Stop')) return [ghostStopBtn];
+          if (s.includes('spark-thinking-steps')) {
+            return [{ nodeType: 1, innerText: 'Complete', textContent: 'Complete', closest: () => null }];
+          }
+          return [];
+        }
+      },
+      querySelectorAll(sel) { return this.body.querySelectorAll(sel); }
+    };
+
+    let now = 100000;
+    const sentEvents = [];
+    const cBridge = createOmniContentBridge({
+      doc,
+      win,
+      now: () => now,
+      timers: { setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {} },
+      sendToBackground(msg) { sentEvents.push(msg); }
+    });
+    const dispRes = await cBridge.dispatchTask({
+      task_id: 'gwt_collapsed_hang',
+      prompt: 'test task',
+      already_submitted_in_main_world: true,
+      baseline_turn_count: 0,
+      detected_mode: 'task',
+      detected_model: 'Neon'
+    });
+    assert.strictEqual(dispRes.accepted, true);
+
+    // Advance 9s with unchanged DOM: ghost stop button + empty collapsed text must still settle & complete!
+    now += 9000;
+    cBridge.checkActiveTaskProgress();
+    const completedEvt = sentEvents.find((e) => e.type === 'GMAH_OMNI_TASK_UPDATE' && e.state === 'completed');
+    assert.ok(completedEvt, `expected collapsed Task with ghost stop button to complete cleanly, events=${JSON.stringify(sentEvents)}`);
+    assert.ok(completedEvt.response_text.includes('Task completed'), `expected fallback summary, got: ${completedEvt.response_text}`);
+    cBridge.destroy();
+  });
+
+  test('v2.3.12: new_tab stale conversation redirect recovers via click_new_chat or rejects cleanly without hijacking old thread', async () => {
+    const makeMockChrome = (recoverOnNewChat) => {
+      let currentUrl = 'https://gemini.google.com/app/b84d4b6863246ee6';
+      let currentTurns = 2;
+      let newChatClicks = 0;
+      const createdTab = { id: 901, windowId: 1, url: 'https://gemini.google.com/app', active: false, status: 'complete' };
+      const chromeApi = {
+        runtime: { lastError: null },
+        storage: {
+          local: {
+            get(_k, cb) { cb({ [D.STORAGE_KEY]: D.mergeSettings({ omniBridgeEnabled: true, omniToken: 'tok_stale', omniAutoOpenTabs: true }) }); },
+            set(_p, cb) { if (cb) cb(); }
+          }
+        },
+        scripting: {
+          insertCSS(_o, cb) { if (cb) cb(); },
+          executeScript(spec, cb) {
+            const step = spec.args && spec.args[0];
+            if (!step) { cb([{ result: { ok: true } }]); return; }
+            if (step === 'prepare') {
+              cb([{
+                result: {
+                  handled: true,
+                  ok: true,
+                  hasDraft: false,
+                  url: currentUrl,
+                  userTurns: currentTurns,
+                  asstTurns: currentTurns,
+                  currentModel: 'Carbon',
+                  currentMode: currentTurns === 0 ? 'task' : '',
+                  hasModeControls: currentTurns === 0
+                }
+              }]);
+              return;
+            }
+            if (step === 'click_new_chat') {
+              newChatClicks += 1;
+              if (recoverOnNewChat) {
+                currentUrl = 'https://gemini.google.com/app';
+                currentTurns = 0;
+                cb([{ result: { handled: true, ok: true } }]);
+              } else {
+                cb([{ result: { handled: true, ok: false, reason: 'new_chat_trigger_not_found' } }]);
+              }
+              return;
+            }
+            if (step === 'switch_mode') { cb([{ result: { handled: true, ok: true, already: true, activeMode: 'task' } }]); return; }
+            if (step === 'write_editor') { cb([{ result: { handled: true, ok: true, length: 12 } }]); return; }
+            if (step === 'click_send') { cb([{ result: { handled: true, ok: true, method: 'click:Send', clickedButton: true } }]); return; }
+            if (step === 'check_submitted') { cb([{ result: { handled: true, submitted: true, url: 'https://gemini.google.com/app/fresh_new_id' } }]); return; }
+            cb([{ result: { handled: true, ok: true } }]);
+          }
+        },
+        tabs: {
+          query(_q, cb) { cb([]); },
+          create(_opts, cb) { cb(createdTab); },
+          get(_id, cb) { cb(createdTab); },
+          update(_id, _p, cb) { if (cb) cb(createdTab); },
+          sendMessage(_id, msg, cb) {
+            if (msg.type === 'GMAH_OMNI_TAB_PROBE') {
+              cb({ ok: true, status: { url: currentUrl, conversation_id: currentTurns ? 'chat:b84d4b6863246ee6' : 'landing', non_chat: false } });
+              return;
+            }
+            if (msg.type === 'GMAH_OMNI_DISPATCH') {
+              cb({ accepted: true, state: 'running', conversation_id: 'chat:fresh_new_id', conversation_url: 'https://gemini.google.com/app/fresh_new_id' });
+              return;
+            }
+            cb({ ok: true });
+          }
+        }
+      };
+      return { chromeApi, getNewChatClicks: () => newChatClicks };
+    };
+
+    // Case 1: click_new_chat recovers to fresh /app -> dispatch succeeds
+    const rec = makeMockChrome(true);
+    const bg1 = createOmniBgBridge({ chromeApi: rec.chromeApi, staggerMs: 0 });
+    const r1 = await bg1.allocateAndDispatch({
+      task_id: 'gwt_stale_recover',
+      prompt: 'fresh task',
+      new_tab: true,
+      mode: 'task',
+      use_mention: false
+    });
+    assert.strictEqual(r1.accepted, true, `expected recovery to succeed: ${JSON.stringify(r1)}`);
+    assert.strictEqual(rec.getNewChatClicks(), 1);
+    bg1.destroy();
+
+    // Case 2: cannot recover -> rejects cleanly without polluting stale conversation
+    const fail = makeMockChrome(false);
+    const bg2 = createOmniBgBridge({ chromeApi: fail.chromeApi, staggerMs: 0 });
+    const r2 = await bg2.allocateAndDispatch({
+      task_id: 'gwt_stale_abort',
+      prompt: 'fresh task',
+      new_tab: true,
+      mode: 'task',
+      use_mention: false
+    });
+    assert.strictEqual(r2.accepted, false);
+    assert.ok(String(r2.error || '').includes('重定向到历史会话'), `expected stale redirect guard error, got: ${r2.error}`);
+    bg2.destroy();
+  });
+
+  test('v2.3.12: close_tabs RPC protects non-Gemini, landing, busy, and draft tabs while supporting close_idle and force', async () => {
+    let tabsState = [
+      { id: 10, windowId: 1, url: 'https://gemini.google.com/app', active: false, status: 'complete', _st: { conversation_id: 'landing', busy: false, has_draft: false } },
+      { id: 11, windowId: 1, url: 'https://gemini.google.com/app/done_old', active: false, status: 'complete', _st: { conversation_id: 'chat:done_old', busy: false, has_draft: false } },
+      { id: 12, windowId: 1, url: 'https://gemini.google.com/app/running_now', active: false, status: 'complete', _st: { conversation_id: 'chat:running_now', busy: true, active_task_id: 'gwt_busy12', has_draft: false } },
+      { id: 13, windowId: 1, url: 'https://gemini.google.com/app/has_draft', active: false, status: 'complete', _st: { conversation_id: 'chat:has_draft', busy: false, has_draft: true } }
+    ];
+    const removedIds = [];
+    const mockChrome = {
+      runtime: { lastError: null },
+      storage: {
+        local: {
+          get(_k, cb) { cb({ [D.STORAGE_KEY]: D.mergeSettings({ omniBridgeEnabled: true, omniToken: 'tok_close' }) }); },
+          set(_p, cb) { if (cb) cb(); }
+        }
+      },
+      tabs: {
+        query(_q, cb) { cb(tabsState.slice()); },
+        remove(id, cb) {
+          removedIds.push(id);
+          tabsState = tabsState.filter((t) => t.id !== id);
+          if (cb) cb();
+        },
+        sendMessage(id, msg, cb) {
+          const hit = tabsState.find((t) => t.id === id);
+          if (msg.type === 'GMAH_OMNI_TAB_PROBE' && hit) {
+            cb({ ok: true, status: Object.assign({ url: hit.url, title: 'Gemini', non_chat: false }, hit._st) });
+            return;
+          }
+          cb({ ok: true });
+        }
+      }
+    };
+
+    const bg = createOmniBgBridge({ chromeApi: mockChrome, staggerMs: 0 });
+
+    // 1. close_idle closes ONLY idle historical tab 11 (keeps landing 10, busy 12, draft 13)
+    const resIdle = await bg.handleCloseTabs({ close_idle: true });
+    assert.deepStrictEqual(resIdle.closed, [11]);
+    assert.strictEqual(resIdle.remaining_tabs, 3);
+
+    // 2. Explicit close without force skips busy 12, draft 13, and unknown/non-Gemini 999
+    const resSafe = await bg.handleCloseTabs({ tab_ids: [12, 13, 999], force: false });
+    assert.deepStrictEqual(resSafe.closed, []);
+    assert.strictEqual(resSafe.skipped.length, 3);
+    assert.strictEqual(resSafe.skipped.find((s) => s.tab_id === 12).reason, 'tab_busy');
+    assert.strictEqual(resSafe.skipped.find((s) => s.tab_id === 13).reason, 'has_draft');
+    assert.strictEqual(resSafe.skipped.find((s) => s.tab_id === 999).reason, 'not_found_or_not_gemini_tab');
+
+    // 3. Explicit close with force=true closes busy tab 12 cleanly
+    const resForce = await bg.handleCloseTabs({ tab_ids: [12], force: true });
+    assert.deepStrictEqual(resForce.closed, [12]);
+    assert.deepStrictEqual(removedIds, [11, 12]);
+    bg.destroy();
   });
 }
 

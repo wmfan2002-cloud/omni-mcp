@@ -374,3 +374,67 @@ func TestGeminiWebContinueTaskProgressAndAuditToolChanges(t *testing.T) {
 		t.Fatalf("expected live progress_text in status output, got:\n%s", stRes.Content[0].Text)
 	}
 }
+
+func TestGeminiWebToolCloseTab(t *testing.T) {
+	mgr := browser.NewManager(browser.Options{ServerVersion: "test"})
+	defer mgr.Close()
+	cfg := config.Default()
+	_ = cfg.Normalize()
+	tool := &geminiWebTool{d: &Deps{Cfg: cfg, Browser: mgr}}
+	cc := &mcp.CallContext{Ctx: context.Background()}
+
+	// Missing tab_id / tab_ids / close_idle must return a tool error
+	badRes, err := tool.Call(cc, json.RawMessage(`{"action":"close_tab"}`))
+	if err != nil || !badRes.IsError {
+		t.Fatalf("expected validation ToolError for empty close_tab, got err=%v res=%+v", err, badRes)
+	}
+
+	srv := httptest.NewServer(mgr)
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/browser/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+
+	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"hello","name":"win-chrome","tabs":[{"tab_id":41,"url":"https://gemini.google.com/app/done1","busy":false},{"tab_id":42,"url":"https://gemini.google.com/app/busy2","busy":true}]}`))
+	_, _, _ = conn.Read(ctx)
+
+	go func() {
+		for {
+			_, raw, rerr := conn.Read(ctx)
+			if rerr != nil {
+				return
+			}
+			var msg map[string]any
+			if json.Unmarshal(raw, &msg) != nil {
+				continue
+			}
+			if msg["method"] == "close_tabs" {
+				reqID, _ := msg["id"].(string)
+				reply, _ := json.Marshal(map[string]any{
+					"type": "response",
+					"id":   reqID,
+					"result": map[string]any{
+						"closed":         []int{41},
+						"skipped":        []map[string]any{{"tab_id": 42, "reason": "tab_busy"}},
+						"remaining_tabs": 1,
+					},
+				})
+				_ = conn.Write(ctx, websocket.MessageText, reply)
+			}
+		}
+	}()
+
+	res, err := tool.Call(cc, json.RawMessage(`{"action":"close_tab","tab_ids":[41,42]}`))
+	if err != nil || res.IsError {
+		t.Fatalf("close_tab call failed: err=%v res=%+v", err, res)
+	}
+	txt := res.Content[0].Text
+	if !strings.Contains(txt, "tab#41") || !strings.Contains(txt, "tab_busy") {
+		t.Fatalf("expected closed tab#41 and skipped tab_busy in output, got:\n%s", txt)
+	}
+}

@@ -65,6 +65,21 @@
     'mat-icon[data-mat-icon-name="content_copy"]'
   ].join(',');
 
+  const STRICT_TURN_FOOTER_SELECTOR = [
+    'message-actions button',
+    'button[aria-label*="Good response" i]',
+    'button[aria-label*="Bad response" i]',
+    'button[aria-label*="Redo" i]',
+    'button[aria-label*="Regenerate" i]',
+    'button[aria-label*="Modify response" i]',
+    'button[aria-label*="回答不错"]',
+    'button[aria-label*="回答不好"]',
+    'button[aria-label*="重新生成"]',
+    'button[data-test-id*="thumbs-up"]',
+    'mat-icon[fonticon="thumb_up"]',
+    'mat-icon[data-mat-icon-name="thumb_up"]'
+  ].join(',');
+
   const ACTIVE_TURN_SPINNER_SELECTOR = [
     'mat-progress-spinner',
     'mat-progress-bar',
@@ -120,17 +135,46 @@
     return true;
   }
 
+  function isInsideCodeBlock(el) {
+    if (!el || typeof el.closest !== 'function') return false;
+    try {
+      return Boolean(el.closest('pre, code, code-block, .code-block'));
+    } catch (_) {
+      return false;
+    }
+  }
+
   function hasTurnCompletionActions(turnEl, win) {
     if (!turnEl || typeof turnEl.querySelectorAll !== 'function') return false;
     try {
       const hits = turnEl.querySelectorAll(TURN_COMPLETION_ACTION_SELECTOR);
       for (let i = 0; i < hits.length; i++) {
-        if (isStrictlyVisibleElement(hits[i], win)) return true;
+        if (!isInsideCodeBlock(hits[i]) && isStrictlyVisibleElement(hits[i], win)) return true;
       }
       const syms = turnEl.querySelectorAll('mat-icon, .google-symbols, .material-symbols-outlined, .material-symbols-rounded');
       for (let i = 0; i < syms.length; i++) {
+        if (isInsideCodeBlock(syms[i])) continue;
         const txt = String(syms[i].textContent || '').trim().toLowerCase();
         if ((txt === 'thumb_up' || txt === 'content_copy') && isStrictlyVisibleElement(syms[i], win)) {
+          return true;
+        }
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function hasStrictTurnFooterActions(turnEl, win) {
+    if (!turnEl || typeof turnEl.querySelectorAll !== 'function') return false;
+    try {
+      const hits = turnEl.querySelectorAll(STRICT_TURN_FOOTER_SELECTOR);
+      for (let i = 0; i < hits.length; i++) {
+        if (!isInsideCodeBlock(hits[i]) && isStrictlyVisibleElement(hits[i], win)) return true;
+      }
+      const syms = turnEl.querySelectorAll('mat-icon, .google-symbols, .material-symbols-outlined, .material-symbols-rounded');
+      for (let i = 0; i < syms.length; i++) {
+        if (isInsideCodeBlock(syms[i])) continue;
+        const txt = String(syms[i].textContent || '').trim().toLowerCase();
+        if (txt === 'thumb_up' && isStrictlyVisibleElement(syms[i], win)) {
           return true;
         }
       }
@@ -178,11 +222,11 @@
     return false;
   }
 
-  function hasPendingMcpApproval(turnEl, doc, win, eng) {
+  function hasPendingMcpApproval(turnEl, doc, win, eng, searchRoots) {
     // Check if an unclicked MCP tool approval button ("Always allow" / "始终允许" / "Allow") is awaiting click
     if (doc && D && Array.isArray(D.DEFAULT_SETTINGS && D.DEFAULT_SETTINGS.alwaysAllowKeywords)) {
       const allowKws = D.DEFAULT_SETTINGS.alwaysAllowKeywords.concat(D.DEFAULT_SETTINGS.singleAllowKeywords || []);
-      const btns = queryDeep(doc, 'button, [role="button"], [role="menuitem"]');
+      const btns = queryDeep(doc, 'button, [role="button"], [role="menuitem"]', searchRoots);
       for (let i = 0; i < btns.length; i++) {
         const b = btns[i];
         if (!b || b.disabled === true) continue;
@@ -211,7 +255,7 @@
     return hasActiveTurnSpinner(turnEl, win) || hasPendingMcpApproval(turnEl, doc, win, eng);
   }
 
-  function extractLiveThinkingProgress(turnEl, doc, win) {
+  function extractLiveThinkingProgress(turnEl, doc, win, searchRoots) {
     const nodes = [];
     if (turnEl && typeof turnEl.querySelectorAll === 'function') {
       try {
@@ -220,7 +264,7 @@
       } catch (_) {}
     }
     if (nodes.length === 0 && doc) {
-      const globalHits = queryDeep(doc, LIVE_PROGRESS_SELECTOR);
+      const globalHits = queryDeep(doc, LIVE_PROGRESS_SELECTOR, searchRoots);
       for (let i = 0; i < globalHits.length; i++) nodes.push(globalHits[i]);
     }
     let bestLine = '';
@@ -289,10 +333,21 @@
       .trim();
   }
 
-  function queryDeep(doc, selector) {
+  function getSharedSearchRoots(doc) {
+    if (!doc) return null;
+    if (E && typeof E.collectSearchRoots === 'function') {
+      return E.collectSearchRoots(doc.body || doc, []);
+    }
+    return null;
+  }
+
+  function queryDeep(doc, selector, searchRoots) {
     if (!doc) return [];
-    if (E && typeof E.collectClickableElements === 'function') {
-      // Reuse deep shadow traversal via document & open shadow roots
+    if (E && typeof E.queryAllFromRoots === 'function') {
+      const roots = Array.isArray(searchRoots) ? searchRoots : getSharedSearchRoots(doc);
+      if (Array.isArray(roots) && roots.length > 0) {
+        return E.queryAllFromRoots(roots, selector, []);
+      }
     }
     const visited = new Set();
     const out = [];
@@ -673,11 +728,12 @@
    * Locates Gemini's Chat / Task mode pill switcher below/around the composer.
    * Returns { chatEl, taskEl, activeMode: 'chat' | 'task' | '' }.
    */
-  function findComposerModeControls(doc, win) {
+  function findComposerModeControls(doc, win, searchRoots) {
     if (!doc) return { chatEl: null, taskEl: null, activeMode: '' };
     const nodes = queryDeep(
       doc,
-      'button, [role="tab"], [role="radio"], [role="button"], mat-button-toggle, mat-chip-option'
+      'button, [role="tab"], [role="radio"], [role="button"], mat-button-toggle, mat-chip-option',
+      searchRoots
     );
     const chatCandidates = [];
     const taskCandidates = [];
@@ -988,12 +1044,13 @@
       return '';
     }
 
-    function getTabStatus(mcpAppHint) {
+    function getTabStatus(mcpAppHint, precomputedRoots) {
       const url = (win && win.location && win.location.href) || '';
       const nonChat = E && E.isNonChatGeminiUrl ? E.isNonChatGeminiUrl(url) : false;
       const eng = getEngine();
+      const searchRoots = !nonChat ? (Array.isArray(precomputedRoots) ? precomputedRoots : getSharedSearchRoots(doc)) : null;
       const effectiveMcpApp = mcpAppHint || (activeTask && activeTask.mcpApp) || lastKnownMcpApp || '';
-      const inputEl = !nonChat && E && E.findPromptInput ? E.findPromptInput(doc, win) : null;
+      const inputEl = !nonChat && E && E.findPromptInput ? E.findPromptInput(doc, win, searchRoots) : null;
       const rawDraftText =
         activeTask && activeTask.phase === 'submitting'
           ? ''
@@ -1002,15 +1059,15 @@
             : '';
       const draftText = normalizeUserDraftText(rawDraftText, effectiveMcpApp);
       const hasDraft = !nonChat && !activeTask && (draftText.length > 0 || hasDraftAttachments(doc, win, inputEl));
-      const stopBtn = !nonChat && E && E.findStopButton ? E.findStopButton(doc, win) : null;
+      const stopBtn = !nonChat && E && E.findStopButton ? E.findStopButton(doc, win, searchRoots) : null;
       const strictStop = !nonChat && stopBtn && isStrictlyVisibleElement(stopBtn, win) ? stopBtn : null;
-      const turns = !nonChat && E && E.getAssistantTurns ? E.getAssistantTurns(doc) : [];
+      const turns = !nonChat && E && E.getAssistantTurns ? E.getAssistantTurns(doc, searchRoots) : [];
       const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
       const curFp =
         !nonChat && turns.length > 0 && E && E.computeResponseFingerprint
           ? E.computeResponseFingerprint(turns)
           : '';
-      const rawProgress = !nonChat ? extractLiveThinkingProgress(latestTurn, doc, win) : '';
+      const rawProgress = !nonChat ? extractLiveThinkingProgress(latestTurn, doc, win, searchRoots) : '';
       const isTerminalProgress = Boolean(rawProgress && TERMINAL_PROGRESS_RE.test(rawProgress.trim()));
       const turnAlreadySettled = Boolean(
         !activeTask &&
@@ -1022,12 +1079,15 @@
             hasTurnCompletionActions(latestTurn, win))
       );
       const spinnerBusy = !nonChat && !turnAlreadySettled ? hasActiveTurnSpinner(latestTurn, win) : false;
-      const approvalBusy = !nonChat ? hasPendingMcpApproval(latestTurn, doc, win, eng) : false;
+      const approvalBusy = !nonChat ? hasPendingMcpApproval(latestTurn, doc, win, eng, searchRoots) : false;
       const toolBusy = Boolean(spinnerBusy || approvalBusy);
       const engBusy = Boolean(eng && eng.stallRecovery);
       const breakerTripped = Boolean(eng && eng.circuitBreaker && eng.circuitBreaker.tripped);
       const breakerReason = breakerTripped ? String((eng.circuitBreaker && eng.circuitBreaker.reason) || '') : '';
-      const modeInfo = !nonChat ? findComposerModeControls(doc, win) : { activeMode: '' };
+      const modeInfo =
+        !nonChat && !(activeTask && activeTask.detectedMode)
+          ? findComposerModeControls(doc, win, searchRoots)
+          : { activeMode: (activeTask && activeTask.detectedMode) || '' };
       if (modeInfo.activeMode) lastKnownMode = modeInfo.activeMode;
       const isBusy = Boolean(activeTask || strictStop || toolBusy || engBusy);
       const liveProgress =
@@ -1051,12 +1111,14 @@
       };
     }
 
-    function emitTaskUpdate(state, extra) {
+    function emitTaskUpdate(state, extra, searchRoots) {
       if (!activeTask && !(extra && extra.task_id)) return;
       const url = (win && win.location && win.location.href) || '';
       const allowDelta = activeTask ? Math.max(0, getAllowCount() - activeTask.baseAllow) : 0;
       const contDelta = activeTask ? Math.max(0, getContinueCount() - activeTask.baseCont) : 0;
-      const liveMode = findComposerModeControls(doc, win).activeMode;
+      const liveMode =
+        (activeTask && activeTask.detectedMode) ||
+        findComposerModeControls(doc, win, searchRoots).activeMode;
       const payload = Object.assign(
         {
           type: 'GMAH_OMNI_TASK_UPDATE',
@@ -1073,7 +1135,7 @@
         extra || {}
       );
       sendBg(payload);
-      sendBg({ type: 'GMAH_OMNI_TAB_STATUS', status: getTabStatus() });
+      sendBg({ type: 'GMAH_OMNI_TAB_STATUS', status: getTabStatus(null, searchRoots) });
     }
 
     function finishActiveTask(state, fields) {
@@ -1138,18 +1200,29 @@
       sendBg({ type: 'GMAH_OMNI_TAB_STATUS', status: getTabStatus() });
     }
 
-    function checkActiveTaskProgress() {
+    function checkActiveTaskProgress(tickMeta) {
       if (!activeTask || activeTask.phase !== 'watching') return;
       const task = activeTask;
       const now = nowFn();
+      if (
+        tickMeta &&
+        tickMeta.fromTick &&
+        task.lastProgressCheckAt &&
+        now - task.lastProgressCheckAt < 350
+      ) {
+        return;
+      }
+      task.lastProgressCheckAt = now;
       const rt = getRuntime();
       const eng = getEngine();
 
       // Run KenEasy scan first so any newly-appeared MCP "Always Allow" or "Continue" button is clicked right away
-      if (rt && typeof rt.runScanAndSchedule === 'function') {
-        try { rt.runScanAndSchedule(); } catch (_) {}
-      } else if (eng && typeof eng.scan === 'function') {
-        try { eng.scan(); } catch (_) {}
+      if (!(tickMeta && tickMeta.justScanned)) {
+        if (rt && typeof rt.runScanAndSchedule === 'function') {
+          try { rt.runScanAndSchedule({ minIntervalMs: 600 }); } catch (_) {}
+        } else if (eng && typeof eng.scan === 'function') {
+          try { eng.scan(); } catch (_) {}
+        }
       }
 
       if (eng && eng.circuitBreaker && eng.circuitBreaker.tripped) {
@@ -1159,21 +1232,23 @@
         return;
       }
 
+      const searchRoots = getSharedSearchRoots(doc);
+
       const curAllow = Math.max(0, getAllowCount() - task.baseAllow);
       if (curAllow > task.lastReportedAllow) {
         task.lastReportedAllow = curAllow;
         task.sawActivity = true;
         task.lastProgressAt = now;
-        emitTaskUpdate('running');
+        emitTaskUpdate('running', null, searchRoots);
       }
 
       const curUrl = (win && win.location && win.location.href) || '';
       if (curUrl && curUrl !== task.lastUrl) {
         task.lastUrl = curUrl;
-        emitTaskUpdate('running');
+        emitTaskUpdate('running', null, searchRoots);
       }
 
-      const turns = E && E.getAssistantTurns ? E.getAssistantTurns(doc) : [];
+      const turns = E && E.getAssistantTurns ? E.getAssistantTurns(doc, searchRoots) : [];
       const curFp = E && E.computeResponseFingerprint ? E.computeResponseFingerprint(turns) : null;
       const latestTurn = turns.length > 0 ? turns[turns.length - 1] : null;
       const hasNewTurn = Boolean(
@@ -1184,15 +1259,16 @@
       );
 
       const rawStopBtn =
-        (E && E.findStopButton ? E.findStopButton(doc, win, null, true) : null) ||
-        (E && E.findStopButton ? E.findStopButton(doc, win, null, false) : null);
+        (E && E.findStopButton ? E.findStopButton(doc, win, searchRoots, true) : null) ||
+        (E && E.findStopButton ? E.findStopButton(doc, win, searchRoots, false) : null);
       const liveStopBtn = rawStopBtn && isStrictlyVisibleElement(rawStopBtn, win) ? rawStopBtn : null;
-      const approvalPending = hasPendingMcpApproval(latestTurn, doc, win, eng);
+      const approvalPending = hasPendingMcpApproval(latestTurn, doc, win, eng, searchRoots);
       const turnSpinner = hasActiveTurnSpinner(latestTurn, win);
       const turnSpinnerOrApproval = Boolean(turnSpinner || approvalPending);
       const engRecovering = Boolean(eng && eng.stallRecovery);
       const turnHasFooterActions = hasNewTurn && hasTurnCompletionActions(latestTurn, win);
-      const liveProgress = extractLiveThinkingProgress(latestTurn, doc, win);
+      const turnHasStrictFooter = hasNewTurn && hasStrictTurnFooterActions(latestTurn, win);
+      const liveProgress = extractLiveThinkingProgress(latestTurn, doc, win, searchRoots);
       const isTerminalProgress = Boolean(liveProgress && TERMINAL_PROGRESS_RE.test(liveProgress.trim()));
       if (liveProgress && liveProgress !== task.lastProgressText) {
         task.lastProgressText = liveProgress;
@@ -1200,7 +1276,7 @@
         task.lastProgressAt = now;
         if (!isTerminalProgress && (!task.lastProgressEmitAt || now - task.lastProgressEmitAt >= 1200)) {
           task.lastProgressEmitAt = now;
-          emitTaskUpdate('running', { progress_text: liveProgress });
+          emitTaskUpdate('running', { progress_text: liveProgress }, searchRoots);
         }
       }
 
@@ -1220,7 +1296,14 @@
           isGeneratingNow = false;
         } else if (turnHasFooterActions && !approvalPending && !liveStopBtn && sinceTextChanged >= 1600) {
           isGeneratingNow = false;
-        } else if (!liveStopBtn && sinceTextChanged >= 5500) {
+        } else if (turnHasStrictFooter && !approvalPending && sinceTextChanged >= 8000) {
+          // Strict turn-footer actions (thumbs-up / regenerate) are visible and output is unchanged for >= 8s:
+          // release even if a hidden-tab ghost stop button froze in DOM.
+          isGeneratingNow = false;
+        } else if (!liveStopBtn && !approvalPending && sinceTextChanged >= 5500) {
+          isGeneratingNow = false;
+        } else if (!liveStopBtn && approvalPending && sinceTextChanged >= 18000) {
+          // Stale or non-actionable approval button without an active stop icon must not wedge forever.
           isGeneratingNow = false;
         }
       }
@@ -1243,10 +1326,22 @@
 
       if (!hasNewTurn) return;
 
-      const latestText = extractCleanAssistantText(latestTurn);
-      if (!latestText) return;
-
       const idleSettleMs = (eng && eng.settings && Number(eng.settings.idleSettleMs)) || 1800;
+      let latestText = extractCleanAssistantText(latestTurn);
+      if (!latestText) {
+        const sinceIdle = now - (task.lastFpChangeAt || task.lastProgressAt);
+        if (
+          (turnHasStrictFooter || turnHasFooterActions || isTerminalProgress) &&
+          sinceIdle >= Math.max(4000, idleSettleMs + 1500)
+        ) {
+          latestText = liveProgress
+            ? `[Task completed: ${liveProgress}]`
+            : '[Task completed — summary collapsed in Gemini UI]';
+        } else {
+          return;
+        }
+      }
+
       const hasDoneMarker = DONE_MARKER_RE.test(latestText);
       const requiredSettleMs = hasDoneMarker || turnHasFooterActions
         ? Math.max(1100, Math.round(idleSettleMs * 0.7))
@@ -1552,7 +1647,7 @@
           detectedModel: String(params.detected_model || '') || getDetectedModel() || '',
           timerId: null
         };
-        activeTask.timerId = timers.setInterval(checkActiveTaskProgress, 500);
+        activeTask.timerId = timers.setInterval(checkActiveTaskProgress, 1200);
         sendBg({ type: 'GMAH_OMNI_TAB_STATUS', status: getTabStatus() });
         return {
           accepted: true,
@@ -1817,7 +1912,7 @@
         activeTask.submittedAt = nowFn();
         activeTask.lastFpChangeAt = nowFn();
         activeTask.lastProgressAt = nowFn();
-        activeTask.timerId = timers.setInterval(checkActiveTaskProgress, 500);
+        activeTask.timerId = timers.setInterval(checkActiveTaskProgress, 1200);
 
         const url = (win && win.location && win.location.href) || '';
         sendBg({ type: 'GMAH_OMNI_TAB_STATUS', status: getTabStatus() });
@@ -1882,7 +1977,9 @@
     function init() {
       const rt = getRuntime();
       if (rt && typeof rt.onTick === 'function') {
-        unsubTick = rt.onTick(() => checkActiveTaskProgress());
+        unsubTick = rt.onTick((_source, meta) =>
+          checkActiveTaskProgress({ fromTick: true, justScanned: Boolean(meta && meta.justScanned) })
+        );
       }
       if (typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.onMessage) {
         chrome.runtime.onMessage.addListener(handleMessage);
@@ -1921,6 +2018,7 @@
     extractCleanAssistantText,
     extractLiveThinkingProgress,
     hasTurnCompletionActions,
+    hasStrictTurnFooterActions,
     triggerEditorTyping,
     appendPromptPreservingChips,
     hasDraftAttachments,

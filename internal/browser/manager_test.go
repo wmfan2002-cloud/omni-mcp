@@ -168,3 +168,62 @@ func TestBrowserManagerDefaultsToFiniteHeartbeatTimeout(t *testing.T) {
 		t.Fatal("browser connection must have a finite heartbeat timeout")
 	}
 }
+
+func TestBrowserManagerCloseTabs(t *testing.T) {
+	mgr := NewManager(Options{ServerVersion: "test-2.3.12"})
+	defer mgr.Close()
+
+	srv := httptest.NewServer(mgr)
+	defer srv.Close()
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/browser/ws"
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	conn, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.CloseNow()
+
+	hello := `{"type":"hello","name":"chrome-clean","tabs":[{"tab_id":11,"url":"https://gemini.google.com/app/old1","busy":false},{"tab_id":12,"url":"https://gemini.google.com/app/run2","busy":true}]}`
+	if err := conn.Write(ctx, websocket.MessageText, []byte(hello)); err != nil {
+		t.Fatalf("write hello: %v", err)
+	}
+	if _, _, err := conn.Read(ctx); err != nil {
+		t.Fatalf("read ready: %v", err)
+	}
+
+	go func() {
+		for {
+			_, raw, rerr := conn.Read(ctx)
+			if rerr != nil {
+				return
+			}
+			var msg wsMessage
+			if json.Unmarshal(raw, &msg) != nil {
+				continue
+			}
+			if msg.Type == "request" && msg.Method == "close_tabs" {
+				resBytes, _ := json.Marshal(CloseTabsResult{
+					Closed:        []int{11},
+					Skipped:       []CloseTabSkipped{{TabID: 12, Reason: "tab_busy"}},
+					RemainingTabs: 1,
+				})
+				respBytes, _ := json.Marshal(wsMessage{Type: "response", ID: msg.ID, Result: resBytes})
+				_ = conn.Write(ctx, websocket.MessageText, respBytes)
+			}
+		}
+	}()
+
+	res, err := mgr.CloseTabs(ctx, "chrome-clean", []int{11, 12, 11}, false, false)
+	if err != nil {
+		t.Fatalf("CloseTabs error: %v", err)
+	}
+	if res.Browser != "chrome-clean" || len(res.Closed) != 1 || res.Closed[0] != 11 || len(res.Skipped) != 1 || res.RemainingTabs != 1 {
+		t.Fatalf("unexpected CloseTabsResult: %+v", res)
+	}
+	browsers := mgr.Browsers()
+	if len(browsers) != 1 || len(browsers[0].Tabs) != 1 || browsers[0].Tabs[0].TabID != 12 {
+		t.Fatalf("expected tab cache to prune closed tab 11 immediately, got %+v", browsers)
+	}
+}

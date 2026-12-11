@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Omni-MCP Gemini Parallel Helper",
-  "version": "2.3.11",
-  "description": "Omni-MCP 配套 Gemini 网页端并行开发助手 v2.3.11：支持本地 Coding Agent 后台多标签页并行派单、完工标签页无缝复用与 continue_task_id 原会话续接、写前瞬时激活直点发送与 Gemini 4 全控件自动驱动。",
+  "version": "2.3.12",
+  "description": "Omni-MCP 配套 Gemini 网页端并行开发助手 v2.3.12：全面消除多标签页 DOM 扫描与重排卡顿、修复折叠 Task/幽灵停止按钮完工假死与新建页历史会话跳转、支持 close_tab 标签页内存清理。",
   "permissions": [
     "storage",
     "tabs",

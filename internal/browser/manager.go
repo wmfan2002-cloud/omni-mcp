@@ -1,5 +1,5 @@
 // Package browser 管理 Gemini 网页端自动化浏览器扩展（MV3）的反向 WebSocket 连接、
-// 多标签页状态同步与并行开发任务（dispatch / wait / cancel）全生命周期。
+// 多标签页状态同步与并行开发任务（dispatch / wait / cancel / close_tab）全生命周期。
 package browser
 
 import (
@@ -197,6 +197,21 @@ type dispatchRPCResult struct {
 	State           string `json:"state,omitempty"`
 	ResponseText    string `json:"response_text,omitempty"`
 	Error           string `json:"error,omitempty"`
+}
+
+// CloseTabSkipped 描述在 close_tab 调用中被安全跳过的标签页及原因。
+type CloseTabSkipped struct {
+	TabID  int    `json:"tab_id"`
+	Reason string `json:"reason"`
+}
+
+// CloseTabsResult 描述一次关闭 Gemini 标签页请求的结果。
+type CloseTabsResult struct {
+	Browser       string            `json:"browser"`
+	Closed        []int             `json:"closed"`
+	Skipped       []CloseTabSkipped `json:"skipped,omitempty"`
+	RemainingTabs int               `json:"remaining_tabs"`
+	Error         string            `json:"error,omitempty"`
 }
 
 type clientConn struct {
@@ -1020,6 +1035,71 @@ func (m *Manager) Cancel(ctx context.Context, taskIDs []string) []TaskSnapshot {
 		}, nil)
 	}
 	return m.GetTasks(ids, len(ids))
+}
+
+// CloseTabs 请求浏览器扩展关闭指定的 Gemini 标签页（或全部空闲历史对话标签页）以释放内存。
+func (m *Manager) CloseTabs(ctx context.Context, browserName string, tabIDs []int, closeIdle, force bool) (CloseTabsResult, error) {
+	cleanIDs := make([]int, 0, len(tabIDs))
+	seen := make(map[int]bool, len(tabIDs))
+	for i := 0; i < len(tabIDs); i++ {
+		if tabIDs[i] > 0 && !seen[tabIDs[i]] {
+			seen[tabIDs[i]] = true
+			cleanIDs = append(cleanIDs, tabIDs[i])
+		}
+	}
+	if len(cleanIDs) == 0 && !closeIdle {
+		return CloseTabsResult{}, errors.New("action=close_tab 必须提供 tab_id / tab_ids，或设置 close_idle=true")
+	}
+
+	m.mu.RLock()
+	client, err := m.pickClientLocked(browserName)
+	m.mu.RUnlock()
+	if err != nil {
+		return CloseTabsResult{}, err
+	}
+
+	cCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	var rpcRes CloseTabsResult
+	err = m.callClient(cCtx, client, "close_tabs", map[string]any{
+		"tab_ids":    cleanIDs,
+		"close_idle": closeIdle,
+		"force":      force,
+	}, &rpcRes)
+	if err != nil {
+		return CloseTabsResult{}, err
+	}
+	if rpcRes.Error != "" {
+		return CloseTabsResult{}, errors.New(rpcRes.Error)
+	}
+	rpcRes.Browser = client.name
+	if rpcRes.Closed == nil {
+		rpcRes.Closed = []int{}
+	}
+
+	if len(rpcRes.Closed) > 0 {
+		closedSet := make(map[int]bool, len(rpcRes.Closed))
+		for i := 0; i < len(rpcRes.Closed); i++ {
+			closedSet[rpcRes.Closed[i]] = true
+		}
+		m.mu.Lock()
+		kept := make([]TabInfo, 0, len(client.tabs))
+		for i := 0; i < len(client.tabs); i++ {
+			if !closedSet[client.tabs[i].TabID] {
+				kept = append(kept, client.tabs[i])
+			}
+		}
+		client.tabs = kept
+		for _, entry := range m.tasks {
+			if entry != nil && !entry.snap.IsTerminal() && entry.snap.Browser == client.name && closedSet[entry.snap.TabID] {
+				m.transitionLocked(entry, "cancelled", 0, "", "", "", "执行该任务的 Gemini 浏览器标签页已被主控 Agent 关闭")
+			}
+		}
+		m.mu.Unlock()
+	}
+
+	return rpcRes, nil
 }
 
 func buildTaskPrompt(spec DispatchSpec, mcpApp string, isContinuation bool) string {
