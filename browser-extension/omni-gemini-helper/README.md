@@ -1,4 +1,4 @@
-# Omni-MCP Gemini Parallel Helper (v2.3.12)
+# Omni-MCP Gemini Parallel Helper (v2.3.13)
 
 `omni-mcp` 官方配套 Chrome / Edge (Manifest V3) 浏览器扩展。基于 [KenEasy Gemini MCP Auto Helper v2.2](https://github.com/ngiken/KenEasy-Gemini-MCP-Auto-Helper) (MIT) 深度构建，融合 [MCP-SuperAssistant-G](https://github.com/andrewngcanton-gif/MCP-SuperAssistant-G) 的富文本轮次门控与 [Web2Term](https://github.com/naledao/Web2Term) 的未发草稿保护协议。
 
@@ -24,6 +24,7 @@ Claude Code / Codex / Cursor（本地主控 Agent）
 - **后台发送按钮 DOM 直点与瞬时唤醒兜底**：主世界直连 Quill 实例与 `ClipboardEvent('paste')` 同步激活发送按钮，穿透后台 `opacity: 0` 冻结动画直接点击发送按钮 DOM；遇到极端节流后台页时自动瞬时激活点击发送按钮并毫秒级切回原标签页。
 - **自动 `@MCP` 连接器芯片唤起**：自动在输入框开头输入 `@omni-mcp`（或自定义连接器名）并点选 Connected App 芯片，确保网页版 Gemini Worker 直接回调同一套本地工作区工具。
 - **草稿保护与 6 层防烧额熔断**：自动跳过任何含未发送文字或附件草稿的标签页，空闲页不足时以 `active: false` 在后台静默新建 `/app` 标签页；内置单任务上限、每日上限与独立会话急停熔断。Omni 托管任务由主控 Agent 管理超时与续接，不会被通用停滞恢复计时器自动停止或重发。
+- **低开销多波次并行与标签页内存回收（`close_tab`）**：消除多标签页高频 DOM/重排风暴，内置发送前异步历史会话跳转拦截与弯引号 `Don’t allow` 授权识别锁（防止等待授权期间误判完工），并支持通过 `gemini_web(action="close_tab", close_idle=true)` 一键清理已完工空闲标签页释放内存。
 - **零 Nginx 改动一键配对**：复用 `omni-mcp` 现有的 `/agent/ws?role=browser` 升级通道与 `/agents` 设备审批页，每台电脑首次安装自动生成唯一浏览器实例名（如 `chrome-win-a1b2`），多机同时在线互不顶号。
 
 ## 三步配置流程

@@ -251,6 +251,18 @@ function runTests(test) {
     assert.strictEqual(D.formatWaitDuration(42000, 'en'), '42s');
     assert.strictEqual(D.formatWaitDuration(125000, 'ja'), '2分05秒');
   });
+
+  test('v2.3.13: normalizeText folds typographic curly apostrophes/quotes so Don’t allow matches deny blacklist', () => {
+    assert.strictEqual(D.normalizeText('Don\u2019t allow'), "don't allow");
+    assert.strictEqual(D.normalizeText('Don\u2018t allow'), "don't allow");
+    assert.strictEqual(D.normalizeText('Don\uFF07t allow'), "don't allow");
+    assert.strictEqual(D.normalizeText('\u201CAllow\u201D'), '"allow"');
+    assert.strictEqual(D.stripEdgePunctuation('\u201CAllow\u201D'), 'allow');
+    assert.strictEqual(
+      D.containsKeyword('Don\u2019t allow', D.DEFAULT_SETTINGS.denyBlacklistKeywords),
+      "don't allow"
+    );
+  });
 }
 
 module.exports = { runTests };

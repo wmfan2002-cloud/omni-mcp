@@ -3022,6 +3022,169 @@ function runTests(test) {
     assert.deepStrictEqual(removedIds, [11, 12]);
     bg.destroy();
   });
+
+  test('v2.3.13: pending MCP approval card never falsely completes after 18s and forces immediate scanOnce()', async () => {
+    let approvalVisible = true;
+    let forceScanCount = 0;
+    const allowBtn = {
+      nodeType: 1,
+      tagName: 'BUTTON',
+      disabled: false,
+      textContent: 'Allow',
+      innerText: 'Allow',
+      closest() { return null; }
+    };
+    const pausedTurn = {
+      nodeType: 1,
+      tagName: 'MODEL-RESPONSE',
+      textContent: 'Let Gemini share info with omni-mcp',
+      innerText: 'Let Gemini share info with omni-mcp',
+      querySelectorAll() { return []; }
+    };
+    const doc = {
+      nodeType: 9,
+      hidden: true,
+      title: 'Gemini Task',
+      body: {
+        nodeType: 1,
+        querySelectorAll(sel) {
+          const s = String(sel);
+          if (s.includes('model-response')) return [pausedTurn];
+          if (s.includes('button') && approvalVisible) return [allowBtn];
+          return [];
+        }
+      },
+      querySelectorAll(sel) { return this.body.querySelectorAll(sel); }
+    };
+    const win = {
+      location: { href: 'https://gemini.google.com/app/approval_hold_test', hostname: 'gemini.google.com' },
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible', opacity: '1' })
+    };
+
+    let now = 200000;
+    const sentEvents = [];
+    const mockEng = {
+      settings: { idleSettleMs: 1800 },
+      stats: { allowCount: 0 },
+      clickedElements: new Set(),
+      scanOnce() {
+        forceScanCount += 1;
+        return { action: 'noop' };
+      }
+    };
+    const cBridge = createOmniContentBridge({
+      doc,
+      win,
+      now: () => now,
+      engine: mockEng,
+      timers: { setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {} },
+      sendToBackground(msg) { sentEvents.push(msg); }
+    });
+    const dispRes = await cBridge.dispatchTask({
+      task_id: 'gwt_approval_hold',
+      prompt: 'test mcp approval',
+      already_submitted_in_main_world: true,
+      baseline_turn_count: 0,
+      detected_mode: 'task',
+      detected_model: 'Carbon'
+    });
+    assert.strictEqual(dispRes.accepted, true);
+
+    // Advance 30s with approval card still visible and NO stop button: must NOT falsely complete!
+    now += 30000;
+    cBridge.checkActiveTaskProgress({ fromTick: true, justScanned: true });
+    assert.strictEqual(
+      sentEvents.some((e) => e.type === 'GMAH_OMNI_TASK_UPDATE' && e.state === 'completed'),
+      false,
+      `task must NEVER complete while MCP approval is pending, events=${JSON.stringify(sentEvents)}`
+    );
+    assert.ok(forceScanCount >= 1, `expected forced eng.scanOnce() on pending approval, got ${forceScanCount}`);
+
+    // Once approval is cleared and final response settles, task completes normally
+    approvalVisible = false;
+    pausedTurn.textContent = 'All files updated successfully.';
+    pausedTurn.innerText = 'All files updated successfully.';
+    now += 1000;
+    cBridge.checkActiveTaskProgress();
+    now += 4000;
+    cBridge.checkActiveTaskProgress();
+    const doneEvt = sentEvents.find((e) => e.type === 'GMAH_OMNI_TASK_UPDATE' && e.state === 'completed');
+    assert.ok(doneEvt && doneEvt.response_text.includes('All files updated'), `expected normal completion after approval cleared, events=${JSON.stringify(sentEvents)}`);
+    cBridge.destroy();
+  });
+
+  test('v2.3.13: late async stale-conversation redirect right before write_editor aborts cleanly without writing', async () => {
+    let prepareCount = 0;
+    let writeEditorCalls = 0;
+    const createdTab = { id: 902, windowId: 1, url: 'https://gemini.google.com/app', active: false, status: 'complete' };
+    const chromeApi = {
+      runtime: { lastError: null },
+      storage: {
+        local: {
+          get(_k, cb) { cb({ [D.STORAGE_KEY]: D.mergeSettings({ omniBridgeEnabled: true, omniToken: 'tok_late_stale', omniAutoOpenTabs: true }) }); },
+          set(_p, cb) { if (cb) cb(); }
+        }
+      },
+      scripting: {
+        insertCSS(_o, cb) { if (cb) cb(); },
+        executeScript(spec, cb) {
+          const step = spec.args && spec.args[0];
+          if (!step) { cb([{ result: { ok: true } }]); return; }
+          if (step === 'prepare') {
+            prepareCount += 1;
+            // Initial prepare sees clean /app; preSendSnap right before write_editor sees late SPA hijack!
+            const hijacked = prepareCount >= 2;
+            cb([{
+              result: {
+                handled: true,
+                ok: true,
+                hasDraft: false,
+                url: hijacked ? 'https://gemini.google.com/app/86a996ddd012959b' : 'https://gemini.google.com/app',
+                userTurns: hijacked ? 1 : 0,
+                asstTurns: hijacked ? 1 : 0,
+                currentModel: 'Carbon',
+                currentMode: 'task',
+                hasModeControls: !hijacked
+              }
+            }]);
+            return;
+          }
+          if (step === 'switch_mode') { cb([{ result: { handled: true, ok: true, already: true, activeMode: 'task' } }]); return; }
+          if (step === 'write_editor') {
+            writeEditorCalls += 1;
+            cb([{ result: { handled: true, ok: true, length: 10 } }]);
+            return;
+          }
+          cb([{ result: { handled: true, ok: true } }]);
+        }
+      },
+      tabs: {
+        query(_q, cb) { cb([]); },
+        create(_opts, cb) { cb(createdTab); },
+        get(_id, cb) { cb(createdTab); },
+        update(_id, _p, cb) { if (cb) cb(createdTab); },
+        sendMessage(_id, msg, cb) {
+          if (msg.type === 'GMAH_OMNI_TAB_PROBE') {
+            cb({ ok: true, status: { url: 'https://gemini.google.com/app', conversation_id: 'landing', non_chat: false } });
+            return;
+          }
+          cb({ ok: true });
+        }
+      }
+    };
+    const bg = createOmniBgBridge({ chromeApi, staggerMs: 0 });
+    const res = await bg.allocateAndDispatch({
+      task_id: 'gwt_late_stale_abort',
+      prompt: 'fresh task should not hijack',
+      new_tab: true,
+      mode: 'task',
+      use_mention: false
+    });
+    assert.strictEqual(res.accepted, false);
+    assert.strictEqual(writeEditorCalls, 0, 'must abort BEFORE calling write_editor on late stale redirect');
+    assert.ok(String(res.error || '').includes('异步重定向到历史会话'), `expected late stale redirect error, got: ${res.error}`);
+    bg.destroy();
+  });
 }
 
 module.exports = { runTests };

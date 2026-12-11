@@ -1220,6 +1220,8 @@
       if (!(tickMeta && tickMeta.justScanned)) {
         if (rt && typeof rt.runScanAndSchedule === 'function') {
           try { rt.runScanAndSchedule({ minIntervalMs: 600 }); } catch (_) {}
+        } else if (eng && typeof eng.scanOnce === 'function') {
+          try { eng.scanOnce(); } catch (_) {}
         } else if (eng && typeof eng.scan === 'function') {
           try { eng.scan(); } catch (_) {}
         }
@@ -1263,6 +1265,17 @@
         (E && E.findStopButton ? E.findStopButton(doc, win, searchRoots, false) : null);
       const liveStopBtn = rawStopBtn && isStrictlyVisibleElement(rawStopBtn, win) ? rawStopBtn : null;
       const approvalPending = hasPendingMcpApproval(latestTurn, doc, win, eng, searchRoots);
+      if (
+        approvalPending &&
+        (!task.lastApprovalForceScanAt || now - task.lastApprovalForceScanAt >= 1200)
+      ) {
+        task.lastApprovalForceScanAt = now;
+        if (eng && typeof eng.scanOnce === 'function') {
+          try { eng.scanOnce(); } catch (_) {}
+        } else if (rt && typeof rt.runScanAndSchedule === 'function') {
+          try { rt.runScanAndSchedule({ minIntervalMs: 0 }); } catch (_) {}
+        }
+      }
       const turnSpinner = hasActiveTurnSpinner(latestTurn, win);
       const turnSpinnerOrApproval = Boolean(turnSpinner || approvalPending);
       const engRecovering = Boolean(eng && eng.stallRecovery);
@@ -1301,9 +1314,6 @@
           // release even if a hidden-tab ghost stop button froze in DOM.
           isGeneratingNow = false;
         } else if (!liveStopBtn && !approvalPending && sinceTextChanged >= 5500) {
-          isGeneratingNow = false;
-        } else if (!liveStopBtn && approvalPending && sinceTextChanged >= 18000) {
-          // Stale or non-actionable approval button without an active stop icon must not wedge forever.
           isGeneratingNow = false;
         }
       }
@@ -1347,7 +1357,7 @@
         ? Math.max(1100, Math.round(idleSettleMs * 0.7))
         : Math.max(2800, idleSettleMs + 1200);
 
-      if (now - (task.lastFpChangeAt || task.lastProgressAt) >= requiredSettleMs) {
+      if (!approvalPending && now - (task.lastFpChangeAt || task.lastProgressAt) >= requiredSettleMs) {
         finishActiveTask('completed', {
           response_text: latestText
         });

@@ -2384,6 +2384,8 @@
     if (typeof str !== 'string') return '';
     return str
       .replace(/[\u200B-\u200D\uFEFF]/g, '')
+      .replace(/[\u2018\u2019\u201A\u201B\u2032\uFF07]/g, "'")
+      .replace(/[\u201C\u201D\uFF02]/g, '"')
       .replace(/\s+/g, ' ')
       .trim()
       .toLowerCase();

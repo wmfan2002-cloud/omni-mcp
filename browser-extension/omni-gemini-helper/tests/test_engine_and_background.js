@@ -3064,6 +3064,46 @@ function runTests(test) {
     assert.ok(clearedNotifs.includes(`${bg.BREAKER_NOTIF_PREFIX}502`));
     assert.ok(badgeUpdates.some((b) => b.tabId === 502 && b.text === ''));
   });
+
+  test('v2.3.13: auto-allow clicks Allow paired with typographic Don’t allow and MCP permission card prompt text', () => {
+    const { doc, win } = createMockEnv();
+    let now = 50000;
+
+    // Case 1: Gemini card with curly apostrophe "Don’t allow" + "Allow" nested inside wrapper divs
+    const card = doc.createElement('div', { className: 'mcp-permission-card' });
+    const title = doc.createElement('div', { text: 'Let Gemini share info with omni-mcp?' });
+    const btnRow = doc.createElement('div', { className: 'actions' });
+    const leftWrap = doc.createElement('div');
+    const rightWrap = doc.createElement('div');
+    const dontCurly = doc.createElement('button', { text: 'Don\u2019t allow' });
+    const allowBtn = doc.createElement('button', { text: 'Allow' });
+    leftWrap.appendChild(dontCurly);
+    rightWrap.appendChild(allowBtn);
+    btnRow.appendChild(leftWrap);
+    btnRow.appendChild(rightWrap);
+    card.appendChild(title);
+    card.appendChild(btnRow);
+    doc.body.appendChild(card);
+
+    const engine = new GmahEngine({ doc, win, now: () => now });
+    const r1 = engine.scanOnce();
+    assert.strictEqual(r1.action, 'clicked_allow', `expected Allow to be auto-clicked, got: ${r1 && r1.action}`);
+    assert.strictEqual(allowBtn.clickCount, 1);
+    assert.strictEqual(dontCurly.clickCount, 0, 'must NEVER click Don’t allow');
+
+    // Case 2: Card with only MCP permission prompt text (even without a deny sibling button) still validates Allow
+    card.remove();
+    const card2 = doc.createElement('div', { className: 'mcp-permission-card-2' });
+    card2.appendChild(doc.createElement('p', { text: 'Allow Gemini to run this tool on omni-mcp' }));
+    const allowBtn2 = doc.createElement('button', { text: 'Allow' });
+    card2.appendChild(allowBtn2);
+    doc.body.appendChild(card2);
+
+    now += 2000;
+    const r2 = engine.scanOnce();
+    assert.strictEqual(r2.action, 'clicked_allow', `expected Allow inside MCP prompt card to be clicked, got: ${r2 && r2.action}`);
+    assert.strictEqual(allowBtn2.clickCount, 1);
+  });
 }
 
 module.exports = { runTests };

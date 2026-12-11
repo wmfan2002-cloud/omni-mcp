@@ -114,7 +114,7 @@ tool_timeout_sec = 1800
 2. 在跳转出的 OAuth 登录页输入管理员账号密码完成一次授权。
 3. **Gemini Web 接入注意**：部分版本的 Gemini Web 在校验自定义 MCP URL 时会先发一次不带令牌的 `initialize` 探测请求；若校验报 401，请在 Hub `config.yaml` 中将 `auth.allow_unauthenticated_initialize` 设为 `true`（仅放行匿名读取 `serverInfo`，工具列表与调用依然强制鉴权）。
 
-## 配套浏览器插件与多标签页 Gemini 4 并行开发（`gemini_web` · v2.3.12）
+## 配套浏览器插件与多标签页 Gemini 4 并行开发（`gemini_web` · v2.3.13）
 
 **无需人工把任务复制到网页版 Gemini**：只要浏览器加载并配对了 `Omni-MCP Gemini Parallel Helper` 扩展，任何接入同一 `omni-mcp` 的本地主控 Agent（Claude Code / Codex / Cursor）即可直接调用 `gemini_web` 工具全自动并发派单。
 
@@ -179,6 +179,7 @@ tool_timeout_sec = 1800
 - **无感多轮续接与自动智能护栏（零额外配置）**：
   - **同端口防递归隔离**：无需拆分双端口，同一个 `/mcp` 端点对本地 CLI/IDE（Static Bearer）暴露 `gemini_web`，对网页端 OAuth 会话自动隐藏 `gemini_web`，从协议层杜绝被调度的 Gemini Worker 递归派单。
   - **多轮会话续接（`continue_task_id`）**：传入 `continue_task_id` 即可在原任务同一对话中继续追问，系统自动精简前置提示词头以节省上下文；即便原标签页已被关闭，插件也会在后台按原会话 URL 自动恢复续写。
+  - **已完成标签页一键清理（`action="close_tab"`）**：多轮并行波次跑完后，可调用 `{"action": "close_tab", "close_idle": true}`（或传入 `tab_id` / `tab_ids`）安全关闭已完工且无草稿的历史对话标签页释放浏览器内存，默认自动保护运行中任务、`/app` 空白待命页与未发草稿页。
   - **实时思考进度与真实变更对账**：运行中自动回传 Gemini 4 `<spark-thinking-steps>` 实时推理进度（`progress_text`），完工回收时由 Hub 审计层自动附上子任务期间真实修改的文件列表（`changed_files`）与工具动作流水（`tool_changes`）。
 
 ## Agent 电脑接入（桌面端与命令行）

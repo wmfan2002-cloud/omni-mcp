@@ -40,11 +40,19 @@
     'skip',
     'block',
     'never',
+    "don't allow",
+    'do not allow',
+    'not allow',
     '否',
     '暂不',
     '跳过',
-    '阻止'
+    '阻止',
+    '不允许',
+    '不允許'
   ];
+
+  const APPROVAL_CARD_PROMPT_RE =
+    /\b(?:let\s+gemini\s+(?:share|use|run|access)|allow\s+gemini\s+to|wants?\s+to\s+(?:use|run|call)\s+(?:a\s+)?tool|run\s+this\s+tool\s+on)\b|允许\s*gemini\s*(?:共享|分享|使用|运行|调用|访问)|允許\s*gemini\s*(?:共享|分享|使用|執行|調用|存取)|要允许\s*gemini\s*使用/i;
 
   const GENERIC_AFFIRMATIVE_CONTINUE_SET = new Set([
     'yes',
@@ -904,15 +912,15 @@
         (el.getRootNode && el.getRootNode() !== el ? el.getRootNode() : null);
     } catch (_) {}
     const visited = new Set();
-    for (let depth = 0; depth < 5 && container; depth++) {
+    for (let depth = 0; depth < 7 && container; depth++) {
       if (visited.has(container)) break;
       visited.add(container);
       try {
         const tag = (container.tagName || '').toUpperCase();
-        if (tag === 'BODY' || tag === 'HTML' || tag === 'MAIN') break;
+        if (tag === 'BODY' || tag === 'HTML' || tag === 'MAIN' || tag === 'MODEL-RESPONSE') break;
         if (typeof container.querySelectorAll === 'function') {
           const siblings = container.querySelectorAll(SIBLING_BUTTON_SELECTOR);
-          if (siblings.length > 8) break;
+          if (siblings.length > 14) break;
           for (let i = 0; i < siblings.length; i++) {
             const sib = siblings[i];
             if (sib === el || containsDeep(sib, el) || containsDeep(el, sib)) continue;
@@ -920,6 +928,10 @@
             if (sibLabel && sibLabel.length <= 64 && D.containsKeyword(sibLabel, denyAndAlways)) {
               return true;
             }
+          }
+          const cardText = D.normalizeText(container.textContent || '');
+          if (cardText.length >= 12 && cardText.length <= 600 && APPROVAL_CARD_PROMPT_RE.test(cardText)) {
+            return true;
           }
         }
       } catch (_) {}

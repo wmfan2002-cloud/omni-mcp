@@ -7,7 +7,7 @@
 
   const STORAGE_KEY = (D && D.STORAGE_KEY) || 'gmah_settings_v1';
   const PAIRING_STORAGE_KEY = 'gmah_omni_pairing_v1';
-  const EXTENSION_VERSION = '2.3.12';
+  const EXTENSION_VERSION = '2.3.13';
   const WS_HEARTBEAT_MS = 18000;
   const ACTIVE_TASK_WATCHDOG_MS = 3000;
   const RAF_PATCH_REFRESH_MS = 30000;
@@ -2639,6 +2639,12 @@
         if (isCancelled()) return cancelledResult();
         const preSendSnap =
           (await execMainWorldStep(tabId, 'prepare', { skipCloseMenus: true, mcpApp: hintMcpApp })) || prep;
+        if (expectFreshChat && isStaleRedirect(preSendSnap)) {
+          return {
+            accepted: false,
+            error: `发送前检测到新建标签页被异步重定向到历史会话 (${preSendSnap.url || 'unknown'})，已中止写入以避免污染旧对话`
+          };
+        }
         let mentionSelected = false;
         let wroteLen = 0;
 
